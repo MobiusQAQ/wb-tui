@@ -20,7 +20,10 @@ type cliArgs struct {
 	model          string
 	effort         string
 	approval       agent.ApprovalPolicy
+	approvalSet    bool
 	mode           string
+	modeSet        bool
+	systemPrompt   string
 	cwd            string
 	addDirs        []string
 	continueSess   bool
@@ -33,6 +36,7 @@ type cliArgs struct {
 	asJson         bool
 	noMouse        bool
 	theme          string
+	themeSet       bool
 }
 
 func parseCLI(raw []string) cliArgs {
@@ -114,12 +118,20 @@ func parseCLI(raw []string) cliArgs {
 			out.effort = strings.TrimPrefix(a, "--effort=")
 		case a == "--approval":
 			out.approval = agent.ApprovalPolicy(strings.ToLower(nextVal()))
+			out.approvalSet = true
 		case strings.HasPrefix(a, "--approval="):
 			out.approval = agent.ApprovalPolicy(strings.ToLower(strings.TrimPrefix(a, "--approval=")))
+			out.approvalSet = true
 		case a == "--mode":
 			out.mode = strings.ToLower(nextVal())
+			out.modeSet = true
 		case strings.HasPrefix(a, "--mode="):
 			out.mode = strings.ToLower(strings.TrimPrefix(a, "--mode="))
+			out.modeSet = true
+		case a == "-s" || a == "--system":
+			out.systemPrompt = nextVal()
+		case strings.HasPrefix(a, "--system="):
+			out.systemPrompt = strings.TrimPrefix(a, "--system=")
 		case a == "--cwd" || a == "-C":
 			out.cwd = nextVal()
 		case strings.HasPrefix(a, "--cwd="):
@@ -144,8 +156,10 @@ func parseCLI(raw []string) cliArgs {
 			out.noMouse = true
 		case a == "--theme":
 			out.theme = nextVal()
+			out.themeSet = true
 		case strings.HasPrefix(a, "--theme="):
 			out.theme = strings.TrimPrefix(a, "--theme=")
+			out.themeSet = true
 		}
 	}
 	return out
@@ -173,6 +187,7 @@ TUI 选项:
   -r, --resume [id]                 按 id 或唯一前缀恢复会话
   -m, --model <id|alias>            指定模型或别名（如 hy4, deepseek, glm）
   --effort <level>                  思考深度: minimal|low|medium|high|xhigh|max|off
+  -s, --system <prompt|@file>       附加系统提示词（支持 @文件路径，不截断）
   --approval <policy>               审批策略: ask (默认)|auto-edit|full-auto|strict
   --mode <mode>                     运行模式: default|plan
   -C, --cwd <dir>                   指定工作目录（默认为当前目录）
@@ -366,7 +381,15 @@ func main() {
 		printHelp()
 		return
 	case "version":
-		fmt.Printf("workbuddy-tui %s\n", wb.Version)
+		extra := ""
+		if wb.Commit != "" {
+			extra += " (" + wb.Commit
+			if wb.BuildDate != "" {
+				extra += " " + wb.BuildDate
+			}
+			extra += ")"
+		}
+		fmt.Printf("workbuddy-tui %s%s\n", wb.Version, extra)
 		return
 	case "login":
 		os.Exit(runLoginCLI(args))
@@ -419,6 +442,12 @@ func main() {
 		}
 	}
 
+	cfg := wb.LoadTUIConfig()
+
+	model := args.model
+	if model == "" {
+		model = cfg.Model
+	}
 	var effort string
 	if args.effort != "" {
 		parsed, ok := wb.ParseEffort(args.effort)
@@ -427,20 +456,58 @@ func main() {
 			os.Exit(1)
 		}
 		effort = parsed
+	} else {
+		effort = cfg.Effort
+	}
+	approval := args.approval
+	if !args.approvalSet && cfg.Approval != "" {
+		approval = agent.ApprovalPolicy(cfg.Approval)
+	}
+	mode := args.mode
+	if !args.modeSet && cfg.Mode != "" {
+		mode = cfg.Mode
+	}
+	theme := args.theme
+	if !args.themeSet && cfg.Theme != "" {
+		theme = cfg.Theme
+	}
+	mouseEnabled := !args.noMouse
+	if !args.noMouse && cfg.MouseEnabled != nil {
+		mouseEnabled = *cfg.MouseEnabled
+	}
+	showThinking := true
+	if cfg.ShowThinking != nil {
+		showThinking = *cfg.ShowThinking
+	}
+	verboseTools := false
+	if cfg.VerboseTools != nil {
+		verboseTools = *cfg.VerboseTools
+	}
+
+	var customSystem string
+	if args.systemPrompt != "" {
+		resolved, err := agent.ResolveSystemArg(args.systemPrompt)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+		customSystem = resolved
 	}
 
 	tui.InitColorProfile()
-	mouseEnabled := !args.noMouse
 	m := tui.NewModel(tui.Options{
 		Cwd:            cwd,
 		AdditionalDirs: args.addDirs,
 		Session:        session,
-		Model:          args.model,
+		Model:          model,
 		Effort:         effort,
-		Approval:       args.approval,
-		Mode:           args.mode,
-		Theme:          args.theme,
+		Approval:       approval,
+		Mode:           mode,
+		Theme:          theme,
 		MouseEnabled:   mouseEnabled,
+		ShowThinking:   showThinking,
+		VerboseTools:   verboseTools,
+		CustomSystem:   customSystem,
 	})
 
 	progOpts := []tea.ProgramOption{tea.WithAltScreen()}

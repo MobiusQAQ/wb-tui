@@ -211,12 +211,65 @@ func projectNotes(dir string) string {
 		if txt == "" {
 			continue
 		}
-		if len(txt) > 2000 {
-			txt = txt[:2000] + "\n…"
+		runes := []rune(txt)
+		if len(runes) > 8000 {
+			txt = string(runes[:8000]) + "\n…"
 		}
 		return name + "：\n" + txt
 	}
 	return ""
+}
+
+// IsSensitivePath blocks reading/writing credential stores and secret files via model tools.
+func IsSensitivePath(absPath string) (bool, string) {
+	if os.Getenv("WORKBUDDY_ALLOW_SENSITIVE") == "1" {
+		return false, ""
+	}
+	norm := strings.ToLower(filepath.ToSlash(filepath.Clean(absPath)))
+	base := strings.ToLower(filepath.Base(absPath))
+
+	blockedSegments := []string{
+		"/.workbuddy-cli/auth.json",
+		"/.workbuddy/wbipc/",
+		"/.ssh/",
+		"/.gnupg/",
+		"/.aws/credentials",
+		"/.aws/config",
+		"/.kube/config",
+		"/.docker/config.json",
+	}
+	for _, seg := range blockedSegments {
+		if strings.Contains(norm, seg) || strings.HasSuffix(norm, strings.TrimSuffix(seg, "/")) {
+			return true, "安全策略拒绝访问凭据路径 (" + strings.Trim(seg, "/") + ")"
+		}
+	}
+
+	blockedNames := map[string]bool{
+		".netrc":           true,
+		"_netrc":           true,
+		".git-credentials": true,
+		".npmrc":           true,
+		".pypirc":          true,
+		"id_rsa":           true,
+		"id_ed25519":       true,
+		"id_ecdsa":         true,
+		"id_dsa":           true,
+	}
+	if blockedNames[base] {
+		return true, "安全策略拒绝访问凭据文件 (" + base + ")"
+	}
+
+	if base == ".env" || (strings.HasPrefix(base, ".env.") &&
+		base != ".env.example" && base != ".env.sample" && base != ".env.template" && base != ".env.dist") {
+		return true, "安全策略拒绝访问环境密钥文件 (" + base + ")"
+	}
+
+	for _, ext := range []string{".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"} {
+		if strings.HasSuffix(base, ext) {
+			return true, "安全策略拒绝访问密钥/证书文件 (*" + ext + ")"
+		}
+	}
+	return false, ""
 }
 
 func WorkspaceBrief(roots []string) string {
@@ -296,6 +349,9 @@ func ListWorkspaceFiles(root string, maxFiles int) []string {
 			if p != root && (slices.Contains(skipDirs, name) || (strings.HasPrefix(name, ".") && name != ".github")) {
 				return filepath.SkipDir
 			}
+			return nil
+		}
+		if blocked, _ := IsSensitivePath(p); blocked {
 			return nil
 		}
 		rel, err := filepath.Rel(root, p)

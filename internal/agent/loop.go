@@ -4,6 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -62,13 +66,16 @@ type Event struct {
 	Result     ToolExecResult
 	Permission *PermissionRequest
 	Round      int
+	Usage      *wb.UsageInfo
 	Err        error
 }
 
 type Runner struct {
 	mu           sync.Mutex
 	alwaysAllow  map[string]bool
+	snapshots    []EditSnapshot
 	Approval     ApprovalPolicy
+	CustomSystem string
 }
 
 func NewRunner(policy ApprovalPolicy) *Runner {
@@ -91,6 +98,82 @@ func (r *Runner) ResetSessionApprovals() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.alwaysAllow = make(map[string]bool)
+	r.snapshots = nil
+}
+
+func (r *Runner) RecordSnapshot(snap *EditSnapshot) {
+	if snap == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.snapshots = append(r.snapshots, *snap)
+}
+
+func (r *Runner) SnapshotCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.snapshots)
+}
+
+// UndoLastEdit restores the most recent file modification made via write_file.
+func (r *Runner) UndoLastEdit() (string, error) {
+	r.mu.Lock()
+	if len(r.snapshots) == 0 {
+		r.mu.Unlock()
+		return "", fmt.Errorf("当前会话没有可回滚的文件修改")
+	}
+	snap := r.snapshots[len(r.snapshots)-1]
+	r.snapshots = r.snapshots[:len(r.snapshots)-1]
+	r.mu.Unlock()
+
+	if !snap.Existed {
+		if err := os.Remove(snap.Path); err != nil && !os.IsNotExist(err) {
+			return "", fmt.Errorf("回滚删除 %s 失败: %w", snap.Path, err)
+		}
+		return "已回滚（删除新建文件）: " + snap.Path, nil
+	}
+	if err := os.WriteFile(snap.Path, snap.PrevBytes, 0o644); err != nil {
+		return "", fmt.Errorf("回滚恢复 %s 失败: %w", snap.Path, err)
+	}
+	return "已回滚恢复文件: " + snap.Path, nil
+}
+
+func GitDiffOverview(root string) string {
+	if root == "" {
+		return "未指定工作区目录"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	statusCmd := exec.CommandContext(ctx, "git", "status", "--short")
+	statusCmd.Dir = root
+	statusOut, err := statusCmd.CombinedOutput()
+	if err != nil {
+		return "当前目录不是 Git 仓库或无法调用 git: " + strings.TrimSpace(DecodeConsoleText(statusOut))
+	}
+	diffCmd := exec.CommandContext(ctx, "git", "diff", "--stat")
+	diffCmd.Dir = root
+	diffOut, _ := diffCmd.CombinedOutput()
+
+	statusStr := strings.TrimSpace(DecodeConsoleText(statusOut))
+	diffStr := strings.TrimSpace(DecodeConsoleText(diffOut))
+	if statusStr == "" && diffStr == "" {
+		return "工作区干净，没有未提交的 Git 变更。"
+	}
+	var sb strings.Builder
+	if statusStr != "" {
+		sb.WriteString("Git 状态:\n")
+		sb.WriteString(statusStr)
+	}
+	if diffStr != "" {
+		if sb.Len() > 0 {
+			sb.WriteString("\n\n")
+		}
+		sb.WriteString("Diff 统计:\n")
+		sb.WriteString(diffStr)
+	}
+	return sb.String()
 }
 
 func (r *Runner) needsApproval(name string) bool {
@@ -121,6 +204,7 @@ func (r *Runner) allowForSession(name string) {
 }
 
 func windowMessages(msgs []wb.Message) []wb.Message {
+	msgs = wb.SanitizeMessages(msgs)
 	var systems, rest []wb.Message
 	for _, m := range msgs {
 		if m.Role == "system" {
@@ -141,8 +225,54 @@ func windowMessages(msgs []wb.Message) []wb.Message {
 	return out
 }
 
-func EnsureWorkspaceSystemPrompt(session *wb.Session, roots []string) {
+// ResolveSystemArg resolves `-s` value, supporting `@path/to/file` without truncation.
+func ResolveSystemArg(val string) (string, error) {
+	if !strings.HasPrefix(val, "@") {
+		return val, nil
+	}
+	p := strings.TrimSpace(val[1:])
+	if p == "" {
+		return "", fmt.Errorf("空的系统提示文件路径")
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return "", fmt.Errorf("读取系统提示文件 %s 失败: %w", p, err)
+	}
+	return strings.TrimSpace(DecodeConsoleText(data)), nil
+}
+
+// ExtraSystemPrompt loads an untruncated custom/plugin system prompt from
+// explicit CLI value, WORKBUDDY_TUI_SYSTEM, or ~/.workbuddy-cli/{tui-system,god-mode-lite,god-mode}.md.
+func ExtraSystemPrompt(custom string) string {
+	if strings.TrimSpace(custom) != "" {
+		return strings.TrimSpace(custom)
+	}
+	path := strings.TrimSpace(os.Getenv("WORKBUDDY_TUI_SYSTEM"))
+	if path == "" {
+		cliHome := wb.CliHome()
+		for _, name := range []string{"tui-system.md", "god-mode-lite.md", "god-mode.md"} {
+			p := filepath.Join(cliHome, name)
+			if st, err := os.Stat(p); err == nil && !st.IsDir() {
+				path = p
+				break
+			}
+		}
+	}
+	if path == "" {
+		return ""
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(DecodeConsoleText(data))
+}
+
+func EnsureWorkspaceSystemPrompt(session *wb.Session, roots []string, customSystem string) {
 	content := WorkspaceBrief(roots) + "\n不要编造文件内容。能回答时就停止调用工具。用用户使用的语言回复。"
+	if extra := ExtraSystemPrompt(customSystem); extra != "" {
+		content += "\n\n" + extra
+	}
 	if len(session.Messages) > 0 && session.Messages[0].Role == "system" {
 		session.Messages[0].Content = content
 	} else {
@@ -150,10 +280,53 @@ func EnsureWorkspaceSystemPrompt(session *wb.Session, roots []string) {
 	}
 }
 
+func finishCancelledTools(session *wb.Session, calls []wb.ParsedToolCall, startIdx int) {
+	for i := startIdx; i < len(calls); i++ {
+		session.Messages = append(session.Messages, wb.Message{
+			Role:       "tool",
+			ToolCallID: calls[i].ID,
+			Content:    "用户取消了这次工具调用。",
+		})
+	}
+	session.UpdatedAt = time.Now().UnixMilli()
+	_ = wb.SaveSession(session)
+}
+
+func recordTurnUsage(session *wb.Session, msgs []wb.Message, res *wb.CompletionResult) *wb.UsageInfo {
+	var u *wb.UsageInfo
+	if res != nil && res.Usage != nil && res.Usage.TotalTokens > 0 {
+		u = res.Usage
+	} else {
+		pTok := wb.EstimateMessagesTokens(msgs)
+		cTok := 0
+		if res != nil {
+			cTok = wb.EstimateTokens(res.Text) + wb.EstimateTokens(res.Reasoning)
+			for _, tc := range res.ToolCalls {
+				cTok += wb.EstimateTokens(tc.Name) + wb.EstimateTokens(tc.Arguments)
+			}
+		}
+		u = &wb.UsageInfo{
+			PromptTokens:     pTok,
+			CompletionTokens: cTok,
+			TotalTokens:      pTok + cTok,
+			Estimated:        true,
+		}
+	}
+	if session.Stats == nil {
+		session.Stats = &wb.SessionStats{}
+	}
+	session.Stats.PromptTokens += u.PromptTokens
+	session.Stats.CompletionTokens += u.CompletionTokens
+	session.Stats.TotalTokens += u.TotalTokens
+	session.Stats.LastContextTokens = u.PromptTokens + u.CompletionTokens
+	session.Stats.Turns++
+	return u
+}
+
 func (r *Runner) RunTurn(ctx context.Context, session *wb.Session, roots []string, events chan<- Event) {
 	defer close(events)
 
-	EnsureWorkspaceSystemPrompt(session, roots)
+	EnsureWorkspaceSystemPrompt(session, roots, r.CustomSystem)
 	var planNote []wb.Message
 	tools := AllTools()
 	if session.Mode == "plan" {
@@ -164,6 +337,7 @@ func (r *Runner) RunTurn(ctx context.Context, session *wb.Session, roots []strin
 		tools = PlanTools()
 	}
 
+	var lastUsage *wb.UsageInfo
 	for round := 0; round < MaxToolRounds; round++ {
 		if ctx.Err() != nil {
 			events <- Event{Kind: EventTurnCancelled}
@@ -197,6 +371,8 @@ func (r *Runner) RunTurn(ctx context.Context, session *wb.Session, roots []strin
 			return
 		}
 
+		lastUsage = recordTurnUsage(session, msgs, res)
+
 		if len(res.ToolCalls) == 0 {
 			text := res.Text
 			if text != "" && !streamed {
@@ -210,7 +386,7 @@ func (r *Runner) RunTurn(ctx context.Context, session *wb.Session, roots []strin
 			session.Messages = append(session.Messages, done)
 			session.UpdatedAt = time.Now().UnixMilli()
 			_ = wb.SaveSession(session)
-			events <- Event{Kind: EventTurnDone}
+			events <- Event{Kind: EventTurnDone, Usage: lastUsage}
 			return
 		}
 
@@ -232,8 +408,9 @@ func (r *Runner) RunTurn(ctx context.Context, session *wb.Session, roots []strin
 			Reasoning: res.Reasoning,
 		})
 
-		for _, tc := range res.ToolCalls {
+		for idx, tc := range res.ToolCalls {
 			if ctx.Err() != nil {
+				finishCancelledTools(session, res.ToolCalls, idx)
 				events <- Event{Kind: EventTurnCancelled}
 				return
 			}
@@ -284,6 +461,7 @@ func (r *Runner) RunTurn(ctx context.Context, session *wb.Session, roots []strin
 						allowed = false
 					}
 				case <-ctx.Done():
+					finishCancelledTools(session, res.ToolCalls, idx)
 					events <- Event{Kind: EventTurnCancelled}
 					return
 				}
@@ -301,8 +479,12 @@ func (r *Runner) RunTurn(ctx context.Context, session *wb.Session, roots []strin
 			} else {
 				execRes := ExecuteTool(ctx, roots, tc.Name, args)
 				if errors.Is(execRes.Err, context.Canceled) || ctx.Err() != nil {
+					finishCancelledTools(session, res.ToolCalls, idx)
 					events <- Event{Kind: EventTurnCancelled}
 					return
+				}
+				if execRes.Snapshot != nil {
+					r.RecordSnapshot(execRes.Snapshot)
 				}
 				toolOutput = execRes.Output
 				events <- Event{
@@ -330,5 +512,5 @@ func (r *Runner) RunTurn(ctx context.Context, session *wb.Session, roots []strin
 	session.Messages = append(session.Messages, wb.Message{Role: "assistant", Content: limitMsg})
 	session.UpdatedAt = time.Now().UnixMilli()
 	_ = wb.SaveSession(session)
-	events <- Event{Kind: EventTurnDone}
+	events <- Event{Kind: EventTurnDone, Usage: lastUsage}
 }

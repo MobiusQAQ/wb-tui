@@ -13,9 +13,11 @@
   - 可折叠的模型思考过程（`Ctrl+T` / `/thinking`）。
   - 实时工具调用卡片（`read_file`、`list_dir`、`write_file` 附带 Diff 预览、`bash`）。
   - 交互式权限审批栏（`[y]` 允许本次 / `[a]` 本会话始终允许 / `[n]` 拒绝），支持 `ask`、`auto-edit`、`full-auto`、`strict` 四种策略及 `plan` 只读模式。
-  - `/` 斜杠命令自动补全弹窗与 `@` 工作区文件模糊引用弹窗。
-  - 交互式 `/model`（实时扫描服务端模型）、`/effort`、`/sessions`、`/approval`、`/mode`、`/login` 面板。
+  - `/` 斜杠命令自动补全弹窗与 `@` 工作区文件模糊引用弹窗（自动内联文本/图片附件）。
+  - 交互式 `/model`、`/effort`、`/sessions`、`/approval`、`/mode`、`/login` 面板，以及 `/undo`（文件回滚）、`/diff`（Git 变更摘要）、`/attach`（文本/多模态图片附件）。
+  - 配置持久化（`~/.workbuddy-cli/tui-config.json`）、会话 Token 用量与上下文占比显示、完整支持无截断自定义系统提示词（`-s @file`、`WORKBUDDY_TUI_SYSTEM`、`~/.workbuddy-cli/{tui-system,god-mode-lite,god-mode}.md`）及敏感凭据路径保护（拦截 `auth.json`、`.ssh`、`.env` 等）。
 - **专为 Windows 10 + SSH 优化**：
+  - **Windows PE 资源与 UTF-8 清单**：内嵌 `<activeCodePage>UTF-8</activeCodePage>` 清单与版本信息。
   - **SSH 友好登录**：`/login` 支持直接在 TUI 内打印登录链接，复制到本机浏览器完成授权，无需在远程 Windows 桌面弹出浏览器；也支持输入 API Key。
   - **Windows PowerShell 原生工具执行**：修复了 `workbuddy-cli` ACP 在 Windows 上硬编码 `bash -lc` 的问题，自动使用 `powershell.exe` 并强制 UTF-8 输出 + GB18030 自动回退解码，中文输出不乱码。
   - **ConPTY / SSH 安全渲染**：禁用会阻塞 Windows ConPTY 的 OSC 11 终端背景探测；支持 `Ctrl+J` / `Alt+Enter` 换行；支持 `Ctrl+M`（`/mouse`）随时开关鼠标捕获以便在 SSH 客户端直接划词复制。
@@ -73,4 +75,4 @@ workbuddy-tui --no-mouse            # 启动时关闭鼠标捕获，方便直接
 | `Ctrl+M` | 开关鼠标滚轮捕获（关闭后可在 SSH 直接选字复制） |
 | `Ctrl+C` | 清空输入 / 中断生成 / 连按两次退出 |
 
-常用命令：`/model`、`/effort`、`/approval`、`/mode`、`/sessions`、`/new`、`/login`、`/logout`、`/status`、`/thinking`、`/tools`、`/mouse`、`/theme`、`/clear`、`/help`、`/quit`。
+常用命令：`/model`、`/effort`、`/approval`、`/mode`、`/sessions`、`/new`、`/attach`、`/diff`、`/undo`、`/login`、`/logout`、`/status`、`/thinking`、`/tools`、`/mouse`、`/theme`、`/clear`、`/help`、`/quit`。

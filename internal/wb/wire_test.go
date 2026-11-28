@@ -131,3 +131,44 @@ func TestSessionSaveAndLoadPrefix(t *testing.T) {
 		t.Fatalf("invalid json: %v", err)
 	}
 }
+
+func TestSanitizeMessagesAndUsageAndConfig(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("WORKBUDDY_CLI_HOME", tmp)
+
+	// Dangling assistant tool_calls + orphan tool message
+	msgs := []Message{
+		{Role: "tool", ToolCallID: "orphan", Content: "bad"},
+		{Role: "user", Content: "hi"},
+		{
+			Role: "assistant",
+			ToolCalls: []ToolCall{
+				{ID: "c1", Type: "function", Function: FunctionCall{Name: "read_file", Arguments: "{}"}},
+				{ID: "c2", Type: "function", Function: FunctionCall{Name: "bash", Arguments: "{}"}},
+			},
+		},
+		{Role: "tool", ToolCallID: "c1", Content: "ok"},
+	}
+	sanitized := SanitizeMessages(msgs)
+	if len(sanitized) != 4 {
+		t.Fatalf("expected 4 sanitized messages (user + assistant + 2 tool), got %d: %+v", len(sanitized), sanitized)
+	}
+	if sanitized[3].Role != "tool" || sanitized[3].ToolCallID != "c2" {
+		t.Fatalf("expected synthetic tool result for c2, got %+v", sanitized[3])
+	}
+
+	sse := "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}\ndata: [DONE]\n"
+	res, err := ParseSSECompletion(sse)
+	if err != nil || res.Usage == nil || res.Usage.TotalTokens != 15 {
+		t.Fatalf("expected usage TotalTokens=15, got %+v (err=%v)", res.Usage, err)
+	}
+
+	show := false
+	if err := SaveTUIConfig(TUIConfig{Model: "hy4", Effort: "high", ShowThinking: &show}); err != nil {
+		t.Fatal(err)
+	}
+	loaded := LoadTUIConfig()
+	if loaded.Model != "hy4" || loaded.Effort != "high" || loaded.ShowThinking == nil || *loaded.ShowThinking {
+		t.Fatalf("unexpected loaded config: %+v", loaded)
+	}
+}

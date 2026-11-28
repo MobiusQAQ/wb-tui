@@ -1,7 +1,12 @@
 package wb
 
+var (
+	Version   = "1.5.0"
+	Commit    = ""
+	BuildDate = ""
+)
+
 const (
-	Version           = "1.4.1-tui"
 	ProtocolVersion   = 1
 	DefaultEndpoint   = "https://www.workbuddy.cn"
 	AuthPrefix        = "/v2/plugin"
@@ -85,17 +90,26 @@ func MessageText(m Message) string {
 	}
 }
 
+type SessionStats struct {
+	PromptTokens      int `json:"promptTokens,omitempty"`
+	CompletionTokens  int `json:"completionTokens,omitempty"`
+	TotalTokens       int `json:"totalTokens,omitempty"`
+	LastContextTokens int `json:"lastContextTokens,omitempty"`
+	Turns             int `json:"turns,omitempty"`
+}
+
 type Session struct {
-	ID        string    `json:"id"`
-	Cwd       string    `json:"cwd"`
-	Roots     []string  `json:"roots,omitempty"`
-	Model     string    `json:"model"`
-	Effort    string    `json:"effort,omitempty"`
-	Title     string    `json:"title"`
-	Mode      string    `json:"mode"`
-	CreatedAt int64     `json:"createdAt"`
-	UpdatedAt int64     `json:"updatedAt"`
-	Messages  []Message `json:"messages"`
+	ID        string        `json:"id"`
+	Cwd       string        `json:"cwd"`
+	Roots     []string      `json:"roots,omitempty"`
+	Model     string        `json:"model"`
+	Effort    string        `json:"effort,omitempty"`
+	Title     string        `json:"title"`
+	Mode      string        `json:"mode"`
+	CreatedAt int64         `json:"createdAt"`
+	UpdatedAt int64         `json:"updatedAt"`
+	Stats     *SessionStats `json:"stats,omitempty"`
+	Messages  []Message     `json:"messages"`
 }
 
 type ToolFunction struct {
@@ -138,10 +152,19 @@ type ParsedToolCall struct {
 	Arguments string
 }
 
+type UsageInfo struct {
+	PromptTokens     int
+	CompletionTokens int
+	TotalTokens      int
+	ReasoningTokens  int
+	Estimated        bool
+}
+
 type CompletionResult struct {
 	Text      string
 	Reasoning string
 	ToolCalls []ParsedToolCall
+	Usage     *UsageInfo
 }
 
 type ChatOptions struct {

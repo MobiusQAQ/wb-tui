@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -35,5 +37,34 @@ func TestSlashAndFileMatching(t *testing.T) {
 	files := MatchWorkspaceFiles([]string{"cmd/main.go", "internal/wb/client.go", "README.md"}, "cli", 5)
 	if len(files) != 1 || files[0] != "internal/wb/client.go" {
 		t.Fatalf("unexpected file matches: %v", files)
+	}
+}
+
+func TestResolveAttachments(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "foo.txt"), []byte("hello attach"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".env"), []byte("SECRET=1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "pic.png"), []byte{0x89, 0x50, 0x4e, 0x47}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	payload, notes, warns := ResolveAttachments("check @foo.txt and @.env", []string{"pic.png"}, []string{root}, true)
+	parts, ok := payload.([]any)
+	if !ok || len(parts) != 2 {
+		t.Fatalf("expected multimodal text+image parts, got %#v", payload)
+	}
+	txtPart := parts[0].(map[string]any)["text"].(string)
+	if !strings.Contains(txtPart, "hello attach") {
+		t.Fatalf("expected foo.txt inlined, got %q", txtPart)
+	}
+	if strings.Contains(txtPart, "SECRET=1") {
+		t.Fatalf("expected .env blocked from attachment")
+	}
+	if len(notes) != 2 || len(warns) != 1 {
+		t.Fatalf("unexpected notes=%v warns=%v", notes, warns)
 	}
 }

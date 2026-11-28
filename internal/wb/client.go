@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -334,7 +335,17 @@ func mockComplete(ctx context.Context, opts ChatOptions) (*CompletionResult, err
 	if opts.OnDelta != nil {
 		opts.OnDelta(text)
 	}
-	return &CompletionResult{Text: text}, nil
+	pTok := EstimateMessagesTokens(opts.Messages)
+	cTok := EstimateTokens(text)
+	return &CompletionResult{
+		Text: text,
+		Usage: &UsageInfo{
+			PromptTokens:     pTok,
+			CompletionTokens: cTok,
+			TotalTokens:      pTok + cTok,
+			Estimated:        true,
+		},
+	}, nil
 }
 
 type chatHTTPResult struct {
@@ -342,6 +353,20 @@ type chatHTTPResult struct {
 	Raw             string
 	WWWAuthenticate string
 	Completion      *CompletionResult
+}
+
+func resolveChatTimeoutMs(explicit int) int {
+	for _, envKey := range []string{"WB_CLI_TIMEOUT_MS", "WORKBUDDY_TIMEOUT_MS"} {
+		if v := strings.TrimSpace(os.Getenv(envKey)); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				return n
+			}
+		}
+	}
+	if explicit > 0 {
+		return explicit
+	}
+	return ChatTimeoutMs
 }
 
 func CompleteChat(ctx context.Context, opts ChatOptions) (*CompletionResult, error) {
@@ -352,10 +377,7 @@ func CompleteChat(ctx context.Context, opts ChatOptions) (*CompletionResult, err
 	rawPayload := buildChatPayload(opts)
 	prepared, names := PrepareChat(rawPayload)
 	bodies := append([]map[string]any{prepared}, RefusalFallbacks(prepared)...)
-	timeoutMs := opts.TimeoutMs
-	if timeoutMs <= 0 {
-		timeoutMs = ChatTimeoutMs
-	}
+	timeoutMs := resolveChatTimeoutMs(opts.TimeoutMs)
 	timeout := time.Duration(timeoutMs) * time.Millisecond
 
 	cliSession := ReadAuthSession()

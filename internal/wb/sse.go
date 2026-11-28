@@ -24,6 +24,15 @@ type sseMessage struct {
 	ToolCalls        []sseDeltaToolCall `json:"tool_calls"`
 }
 
+type sseUsage struct {
+	PromptTokens            int `json:"prompt_tokens"`
+	CompletionTokens        int `json:"completion_tokens"`
+	TotalTokens             int `json:"total_tokens"`
+	CompletionTokensDetails *struct {
+		ReasoningTokens int `json:"reasoning_tokens"`
+	} `json:"completion_tokens_details"`
+}
+
 type sseChunk struct {
 	Error *struct {
 		Message string `json:"message"`
@@ -33,6 +42,7 @@ type sseChunk struct {
 		Delta   *sseMessage `json:"delta"`
 		Message *sseMessage `json:"message"`
 	} `json:"choices"`
+	Usage *sseUsage `json:"usage"`
 }
 
 type SSEAccumulator struct {
@@ -43,6 +53,7 @@ type SSEAccumulator struct {
 	raw         strings.Builder
 	toolCalls   map[int]*ParsedToolCall
 	toolOrder   []int
+	usage       *UsageInfo
 }
 
 func NewSSEAccumulator(onDelta, onReasoning func(string)) *SSEAccumulator {
@@ -126,6 +137,20 @@ func (a *SSEAccumulator) PushLine(line string) error {
 		}
 		return fmt.Errorf("%s", msg)
 	}
+	if parsed.Usage != nil {
+		u := &UsageInfo{
+			PromptTokens:     parsed.Usage.PromptTokens,
+			CompletionTokens: parsed.Usage.CompletionTokens,
+			TotalTokens:      parsed.Usage.TotalTokens,
+		}
+		if parsed.Usage.CompletionTokensDetails != nil {
+			u.ReasoningTokens = parsed.Usage.CompletionTokensDetails.ReasoningTokens
+		}
+		if u.TotalTokens == 0 {
+			u.TotalTokens = u.PromptTokens + u.CompletionTokens
+		}
+		a.usage = u
+	}
 	if len(parsed.Choices) == 0 {
 		return nil
 	}
@@ -200,6 +225,7 @@ func (a *SSEAccumulator) Finish() *CompletionResult {
 		Text:      a.text.String(),
 		Reasoning: a.reasoning.String(),
 		ToolCalls: calls,
+		Usage:     a.usage,
 	}
 }
 

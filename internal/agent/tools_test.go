@@ -58,3 +58,63 @@ func TestBuildDiffSummaryModify(t *testing.T) {
 		t.Fatalf("unexpected diff summary: %+v", d)
 	}
 }
+
+func TestSensitivePathAndUndoAndExtraSystem(t *testing.T) {
+	root := t.TempDir()
+	roots := CollectRoots(root, nil)
+
+	if blocked, _ := IsSensitivePath(filepath.Join(root, ".workbuddy-cli", "auth.json")); !blocked {
+		t.Fatalf("expected auth.json to be blocked")
+	}
+	if blocked, _ := IsSensitivePath(filepath.Join(root, ".ssh", "id_ed25519")); !blocked {
+		t.Fatalf("expected .ssh key to be blocked")
+	}
+	if blocked, _ := IsSensitivePath(filepath.Join(root, ".env")); !blocked {
+		t.Fatalf("expected .env to be blocked")
+	}
+	if blocked, _ := IsSensitivePath(filepath.Join(root, ".env.example")); blocked {
+		t.Fatalf("expected .env.example to be allowed")
+	}
+
+	// Test read_file rejects .env
+	if err := os.WriteFile(filepath.Join(root, ".env"), []byte("SECRET=123"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := ExecuteTool(context.Background(), roots, "read_file", ToolArgs{Path: ".env"})
+	if res.Err == nil {
+		t.Fatalf("expected read_file .env to fail")
+	}
+
+	// Test write_file snapshot + UndoLastEdit
+	r := NewRunner(PolicyFullAuto)
+	w1 := ExecuteTool(context.Background(), roots, "write_file", ToolArgs{Path: "note.txt", Content: "v1"})
+	r.RecordSnapshot(w1.Snapshot)
+	w2 := ExecuteTool(context.Background(), roots, "write_file", ToolArgs{Path: "note.txt", Content: "v2"})
+	r.RecordSnapshot(w2.Snapshot)
+
+	if _, err := r.UndoLastEdit(); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(filepath.Join(root, "note.txt"))
+	if string(got) != "v1" {
+		t.Fatalf("expected rollback to v1, got %q", string(got))
+	}
+	if _, err := r.UndoLastEdit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "note.txt")); !os.IsNotExist(err) {
+		t.Fatalf("expected note.txt removed on second undo")
+	}
+
+	// Test untruncated ExtraSystemPrompt (> 6000 chars)
+	longPrompt := strings.Repeat("A", 6500)
+	sysFile := filepath.Join(root, "custom-sys.md")
+	if err := os.WriteFile(sysFile, []byte(longPrompt), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WORKBUDDY_TUI_SYSTEM", sysFile)
+	loaded := ExtraSystemPrompt("")
+	if len(loaded) != 6500 {
+		t.Fatalf("expected full 6500-char prompt without truncation, got %d", len(loaded))
+	}
+}

@@ -167,11 +167,18 @@ func PreviewWriteDiff(roots []string, filePath, newContent string) (DiffSummary,
 	return BuildDiffSummary(DecodeConsoleText(oldBytes), newContent, true, 20), abs
 }
 
+type EditSnapshot struct {
+	Path      string
+	Existed   bool
+	PrevBytes []byte
+}
+
 type ToolExecResult struct {
-	Output  string
-	Preview string
-	Diff    *DiffSummary
-	Err     error
+	Output   string
+	Preview  string
+	Diff     *DiffSummary
+	Snapshot *EditSnapshot
+	Err      error
 }
 
 func ExecuteTool(ctx context.Context, roots []string, name string, args ToolArgs) ToolExecResult {
@@ -194,6 +201,9 @@ func execReadFile(roots []string, args ToolArgs) ToolExecResult {
 	if abs == "" {
 		msg := fmt.Sprintf("拒绝读取工作区之外的文件: %s", args.Path)
 		return ToolExecResult{Output: msg, Preview: msg}
+	}
+	if blocked, reason := IsSensitivePath(abs); blocked {
+		return ToolExecResult{Output: reason, Preview: "Blocked sensitive file", Err: errors.New(reason)}
 	}
 	data, err := os.ReadFile(abs)
 	if err != nil {
@@ -263,6 +273,15 @@ func execWriteFile(roots []string, args ToolArgs) ToolExecResult {
 		msg := fmt.Sprintf("拒绝写入工作区之外的文件: %s", args.Path)
 		return ToolExecResult{Output: msg, Preview: msg}
 	}
+	if blocked, reason := IsSensitivePath(abs); blocked {
+		return ToolExecResult{Output: reason, Preview: "Blocked sensitive file", Err: errors.New(reason)}
+	}
+	prevBytes, readErr := os.ReadFile(abs)
+	snap := &EditSnapshot{
+		Path:      abs,
+		Existed:   readErr == nil,
+		PrevBytes: prevBytes,
+	}
 	diff, _ := PreviewWriteDiff(roots, args.Path, args.Content)
 	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 		return ToolExecResult{Output: fmt.Sprintf("创建目录失败: %v", err), Err: err}
@@ -272,9 +291,10 @@ func execWriteFile(roots []string, args ToolArgs) ToolExecResult {
 	}
 	preview := fmt.Sprintf("Wrote %s (+%d / -%d)", args.Path, diff.Added, diff.Removed)
 	return ToolExecResult{
-		Output:  fmt.Sprintf("已写入 %s", abs),
-		Preview: preview,
-		Diff:    &diff,
+		Output:   fmt.Sprintf("已写入 %s", abs),
+		Preview:  preview,
+		Diff:     &diff,
+		Snapshot: snap,
 	}
 }
 

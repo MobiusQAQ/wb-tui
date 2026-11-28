@@ -75,6 +75,88 @@ func sameCwd(a, b string) bool {
 	return strings.EqualFold(filepath.Clean(aa), filepath.Clean(ab))
 }
 
+func SanitizeMessages(msgs []Message) []Message {
+	if len(msgs) == 0 {
+		return msgs
+	}
+	out := make([]Message, 0, len(msgs))
+	var pending []string
+	flushMissing := func() {
+		for _, id := range pending {
+			out = append(out, Message{
+				Role:       "tool",
+				ToolCallID: id,
+				Content:    "工具调用结果缺失（会话曾被取消或中断）。",
+			})
+		}
+		pending = nil
+	}
+
+	for _, m := range msgs {
+		if m.Role == "tool" {
+			if len(pending) == 0 {
+				continue
+			}
+			matched := false
+			nextPending := pending[:0]
+			for _, id := range pending {
+				if !matched && id == m.ToolCallID {
+					matched = true
+					continue
+				}
+				nextPending = append(nextPending, id)
+			}
+			if !matched {
+				continue
+			}
+			pending = nextPending
+			out = append(out, m)
+			continue
+		}
+		if len(pending) > 0 {
+			flushMissing()
+		}
+		out = append(out, m)
+		if m.Role == "assistant" && len(m.ToolCalls) > 0 {
+			for _, tc := range m.ToolCalls {
+				if tc.ID != "" {
+					pending = append(pending, tc.ID)
+				}
+			}
+		}
+	}
+	if len(pending) > 0 {
+		flushMissing()
+	}
+	return out
+}
+
+func EstimateTokens(text string) int {
+	if text == "" {
+		return 0
+	}
+	// Rough cross-lingual estimate: ~3 chars per token (covers CJK ~1.5 chars/tok + ASCII ~4 chars/tok).
+	runes := len([]rune(text))
+	est := (runes + 2) / 3
+	if est < 1 {
+		return 1
+	}
+	return est
+}
+
+func EstimateMessagesTokens(msgs []Message) int {
+	total := 0
+	for _, m := range msgs {
+		total += 4
+		total += EstimateTokens(MessageText(m))
+		total += EstimateTokens(m.Reasoning)
+		for _, tc := range m.ToolCalls {
+			total += EstimateTokens(tc.Function.Name) + EstimateTokens(tc.Function.Arguments) + 4
+		}
+	}
+	return total
+}
+
 func readSessionFile(file string) *Session {
 	data, err := os.ReadFile(file)
 	if err != nil {
@@ -87,6 +169,7 @@ func readSessionFile(file string) *Session {
 	if s.ID == "" || s.Messages == nil {
 		return nil
 	}
+	s.Messages = SanitizeMessages(s.Messages)
 	return &s
 }
 

@@ -26,6 +26,9 @@ type Options struct {
 	Mode           string
 	Theme          string
 	MouseEnabled   bool
+	ShowThinking   bool
+	VerboseTools   bool
+	CustomSystem   string
 }
 
 type itemKind int
@@ -103,11 +106,13 @@ type Model struct {
 	modelsSource string
 	files        []string
 
-	items          []transcriptItem
-	showThinking   bool
-	verboseTools   bool
-	autoFollow     bool
-	ctrlCPendingAt time.Time
+	items              []transcriptItem
+	showThinking       bool
+	verboseTools       bool
+	autoFollow         bool
+	ctrlCPendingAt     time.Time
+	pendingAttachments []string
+	lastUsage          *wb.UsageInfo
 
 	busy          bool
 	turnRound     int
@@ -210,17 +215,20 @@ func NewModel(opts Options) Model {
 	th := BuildTheme(opts.Theme)
 	sp.Style = th.Accent
 
+	runner := agent.NewRunner(opts.Approval)
+	runner.CustomSystem = opts.CustomSystem
+
 	m := Model{
 		theme:        th,
 		mouseEnabled: opts.MouseEnabled,
 		roots:        roots,
 		wsInfo:       wsInfo,
 		session:      sess,
-		runner:       agent.NewRunner(opts.Approval),
+		runner:       runner,
 		models:       wb.StaticModels(),
 		modelsSource: "static",
-		showThinking: true,
-		verboseTools: false,
+		showThinking: opts.ShowThinking,
+		verboseTools: opts.VerboseTools,
 		autoFollow:   true,
 		viewport:     vp,
 		composer:     ta,
@@ -488,6 +496,9 @@ func (m *Model) handleAgentEvent(ev agent.Event) {
 	case agent.EventTurnDone:
 		m.busy = false
 		m.pendingPerm = nil
+		if ev.Usage != nil {
+			m.lastUsage = ev.Usage
+		}
 	case agent.EventTurnCancelled:
 		m.busy = false
 		m.pendingPerm = nil
@@ -582,15 +593,18 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		}
 	case "ctrl+t":
 		m.showThinking = !m.showThinking
+		m.saveConfig()
 		m.refreshViewport()
 		return nil
 	case "ctrl+o":
 		m.verboseTools = !m.verboseTools
+		m.saveConfig()
 		m.refreshViewport()
 		return nil
 	case "ctrl+m":
 		m.mouseEnabled = !m.mouseEnabled
 		m.viewport.MouseWheelEnabled = m.mouseEnabled
+		m.saveConfig()
 		if m.mouseEnabled {
 			m.statusToast = "已启用鼠标滚轮"
 			return tea.EnableMouseCellMotion
@@ -766,6 +780,7 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) tea.Cmd {
 		case "enter":
 			if m.modalIdx >= 0 && m.modalIdx < len(choices) {
 				m.session.Effort = choices[m.modalIdx].Value
+				m.saveConfig()
 				m.addNotice("思考深度已设为: "+choices[m.modalIdx].Value, false)
 				m.closeModal()
 			}
@@ -813,6 +828,7 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) tea.Cmd {
 			if m.modalIdx >= 0 && m.modalIdx < len(approvalOptions) {
 				p := approvalOptions[m.modalIdx].Policy
 				m.runner.SetPolicy(p)
+				m.saveConfig()
 				m.addNotice("工具审批策略已设为: "+string(p), false)
 				m.closeModal()
 			}
@@ -832,6 +848,7 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) tea.Cmd {
 		case "enter":
 			if m.modalIdx >= 0 && m.modalIdx < len(modeOptions) {
 				m.session.Mode = modeOptions[m.modalIdx].Mode
+				m.saveConfig()
 				m.addNotice("运行模式已设为: "+m.session.Mode, false)
 				m.closeModal()
 			}
@@ -887,6 +904,32 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) tea.Cmd {
 	return nil
 }
 
+func (m *Model) saveConfig() {
+	showT := m.showThinking
+	verbT := m.verboseTools
+	mouseE := m.mouseEnabled
+	_ = wb.SaveTUIConfig(wb.TUIConfig{
+		Model:        m.session.Model,
+		Effort:       m.session.Effort,
+		Approval:     string(m.runner.Approval),
+		Mode:         m.session.Mode,
+		Theme:        m.theme.Name,
+		ShowThinking: &showT,
+		VerboseTools: &verbT,
+		MouseEnabled: &mouseE,
+	})
+}
+
+func (m *Model) currentModelSupportsImages() bool {
+	for _, mod := range m.models {
+		if mod.ID == m.session.Model {
+			return mod.SupportsImages
+		}
+	}
+	lower := strings.ToLower(m.session.Model)
+	return strings.Contains(lower, "5v") || strings.Contains(lower, "vision") || strings.Contains(lower, "-vl")
+}
+
 func (m *Model) switchModel(idOrAlias string) {
 	id := wb.ResolveModelAlias(idOrAlias)
 	if id == "" {
@@ -894,6 +937,7 @@ func (m *Model) switchModel(idOrAlias string) {
 	}
 	m.session.Model = id
 	m.session.Effort = wb.ReconcileEffort(id, m.session.Effort)
+	m.saveConfig()
 	msg := "已切换模型: " + id
 	if m.session.Effort != "" {
 		msg += " (思考深度: " + m.session.Effort + ")"
@@ -984,6 +1028,12 @@ func (m *Model) submitComposer() tea.Cmd {
 	}
 
 	m.history = append(m.history, raw)
+	contentPayload, attachedNotes, attachWarnings := ResolveAttachments(raw, m.pendingAttachments, m.roots, m.currentModelSupportsImages())
+	m.pendingAttachments = nil
+	for _, w := range attachWarnings {
+		m.addNotice(w, true)
+	}
+
 	if m.session.Title == "" {
 		r := []rune(raw)
 		if len(r) > 48 {
@@ -994,12 +1044,16 @@ func (m *Model) submitComposer() tea.Cmd {
 	}
 	m.session.Messages = append(m.session.Messages, wb.Message{
 		Role:    "user",
-		Content: raw,
+		Content: contentPayload,
 	})
 	m.session.UpdatedAt = time.Now().UnixMilli()
 	_ = wb.SaveSession(m.session)
 
-	m.items = append(m.items, transcriptItem{Kind: itemUser, Text: raw})
+	displayText := raw
+	if len(attachedNotes) > 0 {
+		displayText += "\n[附件: " + strings.Join(attachedNotes, ", ") + "]"
+	}
+	m.items = append(m.items, transcriptItem{Kind: itemUser, Text: displayText})
 	m.autoFollow = true
 	m.busy = true
 	m.turnRound = 1
@@ -1056,6 +1110,7 @@ func (m *Model) runSlashCommand(input string) tea.Cmd {
 		return nil
 	case "/thinking":
 		m.showThinking = !m.showThinking
+		m.saveConfig()
 		state := "展开"
 		if !m.showThinking {
 			state = "折叠"
@@ -1064,6 +1119,7 @@ func (m *Model) runSlashCommand(input string) tea.Cmd {
 		return nil
 	case "/tools":
 		m.verboseTools = !m.verboseTools
+		m.saveConfig()
 		state := "详细"
 		if !m.verboseTools {
 			state = "精简"
@@ -1073,6 +1129,7 @@ func (m *Model) runSlashCommand(input string) tea.Cmd {
 	case "/mouse":
 		m.mouseEnabled = !m.mouseEnabled
 		m.viewport.MouseWheelEnabled = m.mouseEnabled
+		m.saveConfig()
 		if m.mouseEnabled {
 			m.addNotice("已开启鼠标滚轮捕获", false)
 			return tea.EnableMouseCellMotion
@@ -1086,7 +1143,50 @@ func (m *Model) runSlashCommand(input string) tea.Cmd {
 		}
 		m.theme = BuildTheme(next)
 		m.spinner.Style = m.theme.Accent
+		m.saveConfig()
 		m.addNotice("已切换主题: "+next, false)
+		return nil
+	case "/attach":
+		if arg == "" {
+			if len(m.pendingAttachments) == 0 {
+				m.addNotice("用法: /attach <文件路径> 或直接输入 @文件名；当前无待发送附件", false)
+			} else {
+				m.addNotice("待发送附件: "+strings.Join(m.pendingAttachments, ", ")+"（输入 /attach clear 清空）", false)
+			}
+			return nil
+		}
+		if strings.EqualFold(arg, "clear") {
+			m.pendingAttachments = nil
+			m.addNotice("已清空待发送附件", false)
+			return nil
+		}
+		abs := agent.PathWithinRoots(m.roots, arg)
+		if abs == "" {
+			m.addNotice("拒绝附加工作区之外的文件: "+arg, true)
+			return nil
+		}
+		if blocked, reason := agent.IsSensitivePath(abs); blocked {
+			m.addNotice(reason, true)
+			return nil
+		}
+		m.pendingAttachments = append(m.pendingAttachments, arg)
+		m.addNotice("已附加到下条消息: "+arg, false)
+		return nil
+	case "/diff":
+		overview := agent.GitDiffOverview(m.wsInfo.Root)
+		snapCount := m.runner.SnapshotCount()
+		if snapCount > 0 {
+			overview += fmt.Sprintf("\n\n本会话可 /undo 回滚的写入操作: %d 次", snapCount)
+		}
+		m.addNotice(overview, false)
+		return nil
+	case "/undo":
+		msg, err := m.runner.UndoLastEdit()
+		if err != nil {
+			m.addNotice(err.Error(), true)
+			return nil
+		}
+		m.addNotice("✓ "+msg, false)
 		return nil
 	case "/model", "/m":
 		if arg != "" {
@@ -1116,6 +1216,7 @@ func (m *Model) runSlashCommand(input string) tea.Cmd {
 				return nil
 			}
 			m.session.Effort = eff
+			m.saveConfig()
 			m.addNotice("思考深度已设为: "+eff, false)
 			return nil
 		}
@@ -1133,6 +1234,7 @@ func (m *Model) runSlashCommand(input string) tea.Cmd {
 			switch agent.ApprovalPolicy(strings.ToLower(arg)) {
 			case agent.PolicyAsk, agent.PolicyAutoEdit, agent.PolicyFullAuto, agent.PolicyStrict:
 				m.runner.SetPolicy(agent.ApprovalPolicy(strings.ToLower(arg)))
+				m.saveConfig()
 				m.addNotice("工具审批策略已设为: "+strings.ToLower(arg), false)
 			default:
 				m.addNotice("未知审批策略: "+arg+"（可选 ask / auto-edit / full-auto / strict）", true)
@@ -1153,6 +1255,7 @@ func (m *Model) runSlashCommand(input string) tea.Cmd {
 			l := strings.ToLower(arg)
 			if l == "default" || l == "plan" {
 				m.session.Mode = l
+				m.saveConfig()
 				m.addNotice("运行模式已设为: "+l, false)
 			} else {
 				m.addNotice("未知模式: "+arg+"（可选 default / plan）", true)
@@ -1231,8 +1334,17 @@ func (m *Model) runSlashCommand(input string) tea.Cmd {
 		if info.DesktopWBIPCRunning {
 			ipc = "运行中"
 		}
-		m.addNotice(fmt.Sprintf("账号: %s\n接口: %s\n凭据: %s\n桌面端 WBIPC: %s\n模型来源: %s",
-			who, info.Endpoint, info.AuthFile, ipc, m.modelsSource), false)
+		usageStr := "暂无"
+		if m.session.Stats != nil && m.session.Stats.TotalTokens > 0 {
+			usageStr = fmt.Sprintf("输入 %d · 输出 %d · 合计 %d tokens (%d 轮)",
+				m.session.Stats.PromptTokens, m.session.Stats.CompletionTokens, m.session.Stats.TotalTokens, m.session.Stats.Turns)
+		}
+		extraSys := "无"
+		if extra := agent.ExtraSystemPrompt(m.runner.CustomSystem); extra != "" {
+			extraSys = fmt.Sprintf("已注入 (%d 字符)", len([]rune(extra)))
+		}
+		m.addNotice(fmt.Sprintf("账号: %s\n接口: %s\n凭据: %s\n配置: %s\n桌面端 WBIPC: %s\n模型来源: %s\n扩展系统提示: %s\n会话用量: %s",
+			who, info.Endpoint, info.AuthFile, wb.ConfigFilePath(), ipc, m.modelsSource, extraSys, usageStr), false)
 		return nil
 	default:
 		m.addNotice("未知命令: "+cmd+"（输入 /help 查看所有命令）", true)
@@ -1488,6 +1600,9 @@ func (m *Model) renderActivityLine() string {
 	if m.statusToast != "" {
 		return " " + m.theme.Warning.Render(m.statusToast)
 	}
+	if len(m.pendingAttachments) > 0 {
+		return " " + m.theme.Accent.Render("📎 待发送附件: "+strings.Join(m.pendingAttachments, ", ")+" (/attach clear)")
+	}
 	if !m.autoFollow {
 		return " " + m.theme.Accent.Render("↓ 已暂停自动滚动 (PgDn 回到底部)")
 	}
@@ -1564,6 +1679,13 @@ func (m *Model) renderPopup() string {
 	return m.theme.PopupBox.Width(m.width - 2).Render(strings.Join(lines, "\n"))
 }
 
+func formatTokenCount(n int) string {
+	if n >= 1000 {
+		return fmt.Sprintf("%.1fk", float64(n)/1000.0)
+	}
+	return fmt.Sprintf("%d", n)
+}
+
 func (m *Model) renderFooter() string {
 	effort := ""
 	if m.session.Effort != "" {
@@ -1573,7 +1695,24 @@ func (m *Model) renderFooter() string {
 	if !m.mouseEnabled {
 		mouseStr = "mouse:off"
 	}
-	left := fmt.Sprintf(" %s%s · %s · %s", m.session.Model, effort, m.session.Mode, string(m.runner.Approval))
+	tokPart := ""
+	if m.session.Stats != nil && m.session.Stats.TotalTokens > 0 {
+		prefix := ""
+		if m.lastUsage != nil && m.lastUsage.Estimated {
+			prefix = "~"
+		}
+		tokPart = " · tok:" + prefix + formatTokenCount(m.session.Stats.TotalTokens)
+		if m.session.Stats.LastContextTokens > 0 {
+			for _, mod := range m.models {
+				if mod.ID == m.session.Model && mod.MaxInputTokens > 0 {
+					pct := (m.session.Stats.LastContextTokens * 100) / mod.MaxInputTokens
+					tokPart += fmt.Sprintf(" (ctx %d%%)", pct)
+					break
+				}
+			}
+		}
+	}
+	left := fmt.Sprintf(" %s%s · %s · %s%s", m.session.Model, effort, m.session.Mode, string(m.runner.Approval), tokPart)
 	right := fmt.Sprintf("%s · %s · Ctrl+M 鼠标 · /help ", m.wsInfo.Name, mouseStr)
 	space := m.width - runewidth.StringWidth(left) - runewidth.StringWidth(right)
 	if space < 1 {
