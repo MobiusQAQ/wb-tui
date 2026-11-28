@@ -1,0 +1,11 @@
+# Build outputs
+/dist/
+*.exe
+/workbuddy-tui
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
