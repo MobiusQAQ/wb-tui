@@ -4,7 +4,14 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
+
+# Superseded runs on the same PR/branch are cancelled to keep feedback fast.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
@@ -60,6 +67,7 @@ jobs:
           LDFLAGS="-s -w -X github.com/MobiusQAQ/wb-tui/internal/wb.Version=${VERSION} -X github.com/MobiusQAQ/wb-tui/internal/wb.Commit=${COMMIT} -X github.com/MobiusQAQ/wb-tui/internal/wb.BuildDate=${DATE}"
           go build -trimpath -ldflags="$LDFLAGS" -o "dist/workbuddy-tui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" ./cmd/workbuddy-tui
       - uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request'
         with:
           name: workbuddy-tui-${{ matrix.goos }}-${{ matrix.goarch }}
           path: dist/workbuddy-tui-*
