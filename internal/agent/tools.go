@@ -156,8 +156,17 @@ func DecodeConsoleText(b []byte) string {
 	return string(bytes.ToValidUTF8(b, []byte("")))
 }
 
-func PreviewWriteDiff(roots []string, filePath, newContent string) (DiffSummary, string) {
-	abs := PathWithinRoots(roots, filePath)
+// toolPolicy extracts the optional policy argument. When omitted, the
+// boundary-enforcing default is used so existing callers stay unchanged.
+func toolPolicy(policy []ApprovalPolicy) ApprovalPolicy {
+	if len(policy) > 0 && policy[0] != "" {
+		return policy[0]
+	}
+	return PolicyAsk
+}
+
+func PreviewWriteDiff(roots []string, filePath, newContent string, policy ...ApprovalPolicy) (DiffSummary, string) {
+	abs := ResolvePath(roots, filePath, toolPolicy(policy))
 	if abs == "" {
 		return DiffSummary{}, ""
 	}
@@ -182,14 +191,15 @@ type ToolExecResult struct {
 	Err      error
 }
 
-func ExecuteTool(ctx context.Context, roots []string, name string, args ToolArgs) ToolExecResult {
+func ExecuteTool(ctx context.Context, roots []string, name string, args ToolArgs, policy ...ApprovalPolicy) ToolExecResult {
+	pol := toolPolicy(policy)
 	switch name {
 	case "read_file":
-		return execReadFile(roots, args)
+		return execReadFile(roots, args, pol)
 	case "list_dir":
-		return execListDir(roots, args)
+		return execListDir(roots, args, pol)
 	case "write_file":
-		return execWriteFile(roots, args)
+		return execWriteFile(roots, args, pol)
 	case "bash", "shell":
 		return execBash(ctx, roots, args.Command)
 	default:
@@ -197,8 +207,8 @@ func ExecuteTool(ctx context.Context, roots []string, name string, args ToolArgs
 	}
 }
 
-func execReadFile(roots []string, args ToolArgs) ToolExecResult {
-	abs := PathWithinRoots(roots, args.Path)
+func execReadFile(roots []string, args ToolArgs, policy ApprovalPolicy) ToolExecResult {
+	abs := ResolvePath(roots, args.Path, policy)
 	if abs == "" {
 		msg := fmt.Sprintf("拒绝读取工作区之外的文件: %s", args.Path)
 		return ToolExecResult{Output: msg, Preview: msg}
@@ -233,12 +243,12 @@ func execReadFile(roots []string, args ToolArgs) ToolExecResult {
 	return ToolExecResult{Output: shown, Preview: preview}
 }
 
-func execListDir(roots []string, args ToolArgs) ToolExecResult {
+func execListDir(roots []string, args ToolArgs, policy ApprovalPolicy) ToolExecResult {
 	target := args.Path
 	if target == "" {
 		target = "."
 	}
-	local := PathWithinRoots(roots, target)
+	local := ResolvePath(roots, target, policy)
 	if local == "" {
 		msg := fmt.Sprintf("拒绝列出工作区之外的目录: %s", target)
 		return ToolExecResult{Output: msg, Preview: msg}
@@ -268,8 +278,8 @@ func execListDir(roots []string, args ToolArgs) ToolExecResult {
 	}
 }
 
-func execWriteFile(roots []string, args ToolArgs) ToolExecResult {
-	abs := PathWithinRoots(roots, args.Path)
+func execWriteFile(roots []string, args ToolArgs, policy ApprovalPolicy) ToolExecResult {
+	abs := ResolvePath(roots, args.Path, policy)
 	if abs == "" {
 		msg := fmt.Sprintf("拒绝写入工作区之外的文件: %s", args.Path)
 		return ToolExecResult{Output: msg, Preview: msg}
@@ -283,7 +293,7 @@ func execWriteFile(roots []string, args ToolArgs) ToolExecResult {
 		Existed:   readErr == nil,
 		PrevBytes: prevBytes,
 	}
-	diff, _ := PreviewWriteDiff(roots, args.Path, args.Content)
+	diff, _ := PreviewWriteDiff(roots, args.Path, args.Content, policy)
 	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 		return ToolExecResult{Output: fmt.Sprintf("创建目录失败: %v", err), Err: err}
 	}

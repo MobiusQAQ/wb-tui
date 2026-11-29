@@ -250,6 +250,7 @@ var approvalOptions = []policyOption{
 	{agent.PolicyAsk, "ask — 自动读/列目录，写入文件与执行命令前询问 (推荐)"},
 	{agent.PolicyAutoEdit, "auto-edit — 自动读写文件，仅执行命令前询问"},
 	{agent.PolicyFullAuto, "full-auto — 工作区内所有工具自动放行（谨慎）"},
+	{agent.PolicyTurbo, "turbo — 同意所有命令，越过工作区边界读写任意路径（最激进）"},
 	{agent.PolicyStrict, "strict — 读取、写入、执行命令均需确认"},
 }
 

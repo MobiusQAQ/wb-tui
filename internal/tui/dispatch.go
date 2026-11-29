@@ -11,6 +11,12 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
+// queuedMessage holds a user message captured while the agent was busy.
+type queuedMessage struct {
+	raw         string
+	attachments []string
+}
+
 func (m *Model) handleAgentEvent(ev agent.Event) {
 	switch ev.Kind {
 	case agent.EventRoundAdvance:
@@ -140,9 +146,16 @@ func (m *Model) switchModel(idOrAlias string) {
 
 func (m *Model) submitComposer() tea.Cmd {
 	raw := strings.TrimSpace(m.composer.Value())
+
+	// Empty input + queued messages + busy => cut in line: cancel the current
+	// turn and fire the queued messages as soon as it ends.
 	if raw == "" {
-		return nil
+		if len(m.queuedMessages) == 0 {
+			return nil
+		}
+		return m.insertQueued()
 	}
+
 	m.composer.Reset()
 	m.popupMode = ""
 	m.historyIdx = -1
@@ -151,18 +164,78 @@ func (m *Model) submitComposer() tea.Cmd {
 	if strings.HasPrefix(raw, "/") {
 		return m.runSlashCommand(raw)
 	}
+
+	// Busy with real content: queue it instead of dropping it.
 	if m.busy {
-		m.addNotice("上一轮对话仍在进行中，按 Esc 取消后再发送。", true)
+		m.queuedMessages = append(m.queuedMessages, queuedMessage{
+			raw:         raw,
+			attachments: append([]string(nil), m.pendingAttachments...),
+		})
+		m.pendingAttachments = nil
+		m.addNotice(fmt.Sprintf("已排队第 %d 条消息；输入框留空再按 Enter 插队发送", len(m.queuedMessages)), false)
 		return nil
 	}
+
+	return m.startTurn(raw, m.pendingAttachments)
+}
+
+// insertQueued cancels the running turn (if any) and arms a flush that fires
+// once the cancelled/done event arrives. Draining at the event boundary avoids
+// a race where the old turn's EventTurnCancelled resets busy=false after the
+// new turn has begun.
+func (m *Model) insertQueued() tea.Cmd {
+	if len(m.queuedMessages) == 0 {
+		return nil
+	}
+	if m.busy {
+		m.queueFlushPending = true
+		m.cancelTurn()
+		m.addNotice(fmt.Sprintf("插队：当前轮已取消，随后发送 %d 条排队消息", len(m.queuedMessages)), false)
+		return nil
+	}
+	return m.flushQueuedNow()
+}
+
+// maybeFlushQueued is called after every agent event. It launches the queued
+// turn only when a flush was armed and the previous turn has really ended.
+func (m *Model) maybeFlushQueued() tea.Cmd {
+	if !m.queueFlushPending || m.busy {
+		return nil
+	}
+	if len(m.queuedMessages) == 0 {
+		m.queueFlushPending = false
+		return nil
+	}
+	return m.flushQueuedNow()
+}
+
+// flushQueuedNow drains all queued messages. Multiple queued entries are
+// joined into one user message so attachments/text stay in order.
+func (m *Model) flushQueuedNow() tea.Cmd {
+	m.queueFlushPending = false
+	if len(m.queuedMessages) == 0 {
+		return nil
+	}
+	var texts []string
+	var atts []string
+	for _, q := range m.queuedMessages {
+		texts = append(texts, q.raw)
+		atts = append(atts, q.attachments...)
+	}
+	m.queuedMessages = nil
+	return m.startTurn(strings.Join(texts, "\n\n"), append(atts, m.pendingAttachments...))
+}
+
+// startTurn actually sends a user message and starts a RunTurn goroutine.
+func (m *Model) startTurn(raw string, attachments []string) tea.Cmd {
 	if !wb.HasAuth() && !wb.HasWBIPC() {
 		m.addNotice("尚未登录 WorkBuddy 且未检测到桌面端 WBIPC，请先执行 /login 登录。", true)
 		return nil
 	}
 
-	m.history = append(m.history, raw)
-	contentPayload, attachedNotes, attachWarnings := ResolveAttachments(raw, m.pendingAttachments, m.roots, m.currentModelSupportsImages())
 	m.pendingAttachments = nil
+	m.history = append(m.history, raw)
+	contentPayload, attachedNotes, attachWarnings := ResolveAttachments(raw, attachments, m.roots, m.currentModelSupportsImages())
 	for _, w := range attachWarnings {
 		m.addNotice(w, true)
 	}
@@ -379,12 +452,12 @@ func (m *Model) runSlashCommand(input string) tea.Cmd {
 	case "/approval":
 		if arg != "" {
 			switch agent.ApprovalPolicy(strings.ToLower(arg)) {
-			case agent.PolicyAsk, agent.PolicyAutoEdit, agent.PolicyFullAuto, agent.PolicyStrict:
+			case agent.PolicyAsk, agent.PolicyAutoEdit, agent.PolicyFullAuto, agent.PolicyTurbo, agent.PolicyStrict:
 				m.runner.SetPolicy(agent.ApprovalPolicy(strings.ToLower(arg)))
 				m.saveConfig()
 				m.addNotice("工具审批策略已设为: "+strings.ToLower(arg), false)
 			default:
-				m.addNotice("未知审批策略: "+arg+"（可选 ask / auto-edit / full-auto / strict）", true)
+				m.addNotice("未知审批策略: "+arg+"（可选 ask / auto-edit / full-auto / turbo / strict）", true)
 			}
 			return nil
 		}
