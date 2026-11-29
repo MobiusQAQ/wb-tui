@@ -75,4 +75,8 @@ workbuddy-tui --no-mouse            # 启动时关闭鼠标捕获，方便直接
 | `Ctrl+M` | 开关鼠标滚轮捕获（关闭后可在 SSH 直接选字复制） |
 | `Ctrl+C` | 清空输入 / 中断生成 / 连按两次退出 |
 
-常用命令：`/model`、`/effort`、`/approval`、`/mode`、`/sessions`、`/new`、`/attach`、`/diff`、`/undo`、`/login`、`/logout`、`/status`、`/thinking`、`/tools`、`/mouse`、`/theme`、`/clear`、`/help`、`/quit`。
+常用命令：`/model`、`/effort`、`/approval`、`/mode`、`/sessions`、`/new`、`/attach`、`/diff`、`/undo`、`/compact`、`/login`、`/logout`、`/status`、`/thinking`、`/tools`、`/mouse`、`/theme`、`/clear`、`/help`、`/quit`。
+
+## 开源协议 / License
+
+本项目采用 [Apache-2.0 License](LICENSE) 开源。

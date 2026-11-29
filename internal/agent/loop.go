@@ -280,7 +280,7 @@ func EnsureWorkspaceSystemPrompt(session *wb.Session, roots []string, customSyst
 	}
 }
 
-func finishCancelledTools(session *wb.Session, calls []wb.ParsedToolCall, startIdx int) {
+func finishCancelledTools(session *wb.Session, calls []wb.ParsedToolCall, startIdx int) error {
 	for i := startIdx; i < len(calls); i++ {
 		session.Messages = append(session.Messages, wb.Message{
 			Role:       "tool",
@@ -289,13 +289,14 @@ func finishCancelledTools(session *wb.Session, calls []wb.ParsedToolCall, startI
 		})
 	}
 	session.UpdatedAt = time.Now().UnixMilli()
-	_ = wb.SaveSession(session)
+	return wb.SaveSession(session)
 }
 
 func recordTurnUsage(session *wb.Session, msgs []wb.Message, res *wb.CompletionResult) *wb.UsageInfo {
 	var u *wb.UsageInfo
-	if res != nil && res.Usage != nil && res.Usage.TotalTokens > 0 {
+	if res != nil && res.Usage != nil && (res.Usage.TotalTokens > 0 || res.Usage.PromptTokens > 0) {
 		u = res.Usage
+		u.Estimated = false
 	} else {
 		pTok := wb.EstimateMessagesTokens(msgs)
 		cTok := 0
@@ -304,6 +305,9 @@ func recordTurnUsage(session *wb.Session, msgs []wb.Message, res *wb.CompletionR
 			for _, tc := range res.ToolCalls {
 				cTok += wb.EstimateTokens(tc.Name) + wb.EstimateTokens(tc.Arguments)
 			}
+		}
+		if pTok < 1 && len(msgs) > 0 {
+			pTok = 1
 		}
 		u = &wb.UsageInfo{
 			PromptTokens:     pTok,
@@ -385,7 +389,10 @@ func (r *Runner) RunTurn(ctx context.Context, session *wb.Session, roots []strin
 			}
 			session.Messages = append(session.Messages, done)
 			session.UpdatedAt = time.Now().UnixMilli()
-			_ = wb.SaveSession(session)
+			if err := wb.SaveSession(session); err != nil {
+				events <- Event{Kind: EventTurnError, Err: fmt.Errorf("保存会话失败: %w", err)}
+				return
+			}
 			events <- Event{Kind: EventTurnDone, Usage: lastUsage}
 			return
 		}
@@ -410,7 +417,10 @@ func (r *Runner) RunTurn(ctx context.Context, session *wb.Session, roots []strin
 
 		for idx, tc := range res.ToolCalls {
 			if ctx.Err() != nil {
-				finishCancelledTools(session, res.ToolCalls, idx)
+				if err := finishCancelledTools(session, res.ToolCalls, idx); err != nil {
+					events <- Event{Kind: EventTurnError, Err: fmt.Errorf("保存取消工具状态失败: %w", err)}
+					return
+				}
 				events <- Event{Kind: EventTurnCancelled}
 				return
 			}
@@ -461,7 +471,10 @@ func (r *Runner) RunTurn(ctx context.Context, session *wb.Session, roots []strin
 						allowed = false
 					}
 				case <-ctx.Done():
-					finishCancelledTools(session, res.ToolCalls, idx)
+					if err := finishCancelledTools(session, res.ToolCalls, idx); err != nil {
+						events <- Event{Kind: EventTurnError, Err: fmt.Errorf("保存取消工具状态失败: %w", err)}
+						return
+					}
 					events <- Event{Kind: EventTurnCancelled}
 					return
 				}
@@ -479,7 +492,10 @@ func (r *Runner) RunTurn(ctx context.Context, session *wb.Session, roots []strin
 			} else {
 				execRes := ExecuteTool(ctx, roots, tc.Name, args)
 				if errors.Is(execRes.Err, context.Canceled) || ctx.Err() != nil {
-					finishCancelledTools(session, res.ToolCalls, idx)
+					if err := finishCancelledTools(session, res.ToolCalls, idx); err != nil {
+						events <- Event{Kind: EventTurnError, Err: fmt.Errorf("保存取消工具状态失败: %w", err)}
+						return
+					}
 					events <- Event{Kind: EventTurnCancelled}
 					return
 				}
@@ -504,13 +520,19 @@ func (r *Runner) RunTurn(ctx context.Context, session *wb.Session, roots []strin
 		}
 
 		session.UpdatedAt = time.Now().UnixMilli()
-		_ = wb.SaveSession(session)
+		if err := wb.SaveSession(session); err != nil {
+			events <- Event{Kind: EventTurnError, Err: fmt.Errorf("保存会话失败: %w", err)}
+			return
+		}
 	}
 
 	limitMsg := fmt.Sprintf("已达到单轮 %d 次模型调用上限，先停在这里。再发一条消息可以接着做。", MaxToolRounds)
 	events <- Event{Kind: EventTextDelta, Delta: limitMsg}
 	session.Messages = append(session.Messages, wb.Message{Role: "assistant", Content: limitMsg})
 	session.UpdatedAt = time.Now().UnixMilli()
-	_ = wb.SaveSession(session)
+	if err := wb.SaveSession(session); err != nil {
+		events <- Event{Kind: EventTurnError, Err: fmt.Errorf("保存会话失败: %w", err)}
+		return
+	}
 	events <- Event{Kind: EventTurnDone, Usage: lastUsage}
 }

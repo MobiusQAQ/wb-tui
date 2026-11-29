@@ -267,9 +267,10 @@ func buildChatPayload(opts ChatOptions) map[string]any {
 		msgs = append(msgs, map[string]any{"role": "system", "content": opts.SystemPrompt})
 	}
 	payload := map[string]any{
-		"model":    model,
-		"messages": msgs,
-		"stream":   true,
+		"model":          model,
+		"messages":       msgs,
+		"stream":         true,
+		"stream_options": map[string]any{"include_usage": true},
 	}
 	if len(opts.Tools) > 0 {
 		payload["tools"] = opts.Tools
@@ -352,6 +353,7 @@ type chatHTTPResult struct {
 	Status          int
 	Raw             string
 	WWWAuthenticate string
+	RetryAfter      time.Duration
 	Completion      *CompletionResult
 }
 
@@ -397,14 +399,14 @@ func completeDirect(ctx context.Context, session *AuthSession, bodies []map[stri
 	}
 	refreshed := false
 
-	sendRequest := func(s *AuthSession, payload map[string]any, bodyBytes []byte, encoding string) (*chatHTTPResult, error) {
+	sendRequestOnce := func(s *AuthSession, payload map[string]any, bodyBytes []byte, encoding string, onDelta, onReasoning func(string)) (*chatHTTPResult, bool, error) {
 		endpoint := ApiOrigin(s)
 		reqCtx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 
 		req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint+"/v2/chat/completions", bytes.NewReader(bodyBytes))
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		req.Header.Set("Content-Type", "application/json")
 		for k, v := range ApiAuthHeaders(s, "text/event-stream") {
@@ -421,32 +423,101 @@ func completeDirect(ctx context.Context, session *AuthSession, bodies []map[stri
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			if ctx.Err() != nil {
-				return nil, ctx.Err()
+				return nil, false, ctx.Err()
 			}
 			if errors.Is(err, context.DeadlineExceeded) || reqCtx.Err() == context.DeadlineExceeded {
-				return nil, fmt.Errorf("请求超时 (%ds)", int(timeout.Seconds()))
+				return nil, false, fmt.Errorf("请求超时 (%ds)", int(timeout.Seconds()))
 			}
-			return nil, err
+			return nil, false, err
 		}
 		defer resp.Body.Close()
 
 		if resp.StatusCode >= 400 {
 			rawBytes, _ := io.ReadAll(resp.Body)
+			retryAfter := ParseRetryAfterDuration(resp.Header.Get("Retry-After"))
 			return &chatHTTPResult{
 				Status:          resp.StatusCode,
 				Raw:             string(rawBytes),
 				WWWAuthenticate: resp.Header.Get("WWW-Authenticate"),
-			}, nil
+				RetryAfter:      retryAfter,
+			}, false, nil
 		}
 
-		completion, err := ReadSSEResponse(resp.Body, opts.OnDelta, opts.OnReasoning)
+		streamedAny := false
+		deltaProxy := func(d string) {
+			streamedAny = true
+			if onDelta != nil {
+				onDelta(d)
+			}
+		}
+		reasoningProxy := func(r string) {
+			streamedAny = true
+			if onReasoning != nil {
+				onReasoning(r)
+			}
+		}
+
+		completion, err := ReadSSEResponse(resp.Body, deltaProxy, reasoningProxy)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, streamedAny, ctx.Err()
+			}
+			return nil, streamedAny, err
+		}
+		return &chatHTTPResult{Status: resp.StatusCode, Completion: completion}, streamedAny, nil
+	}
+
+	sendRequest := func(s *AuthSession, payload map[string]any, bodyBytes []byte, encoding string) (*chatHTTPResult, error) {
+		const maxAttempts = DefaultMaxRetries
+		var lastErr error
+		var lastRes *chatHTTPResult
+
+		for attempt := 0; attempt < maxAttempts; attempt++ {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			return nil, err
+			res, streamedAny, err := sendRequestOnce(s, payload, bodyBytes, encoding, opts.OnDelta, opts.OnReasoning)
+			if err != nil {
+				lastErr = err
+				// If we already started streaming deltas, do not retry to avoid duplicating output
+				if streamedAny {
+					return nil, err
+				}
+				if attempt < maxAttempts-1 && IsRetryableNetworkError(ctx, err) {
+					select {
+					case <-time.After(RetryBackoff(attempt)):
+						continue
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				}
+				return nil, err
+			}
+
+			// 401 is handled by RefreshSession below
+			if res.Status == 401 {
+				return res, nil
+			}
+
+			if IsRetryableHTTPStatus(res.Status) && attempt < maxAttempts-1 {
+				lastRes = res
+				sleep := RetryBackoff(attempt)
+				if res.RetryAfter > 0 {
+					sleep = res.RetryAfter
+				}
+				select {
+				case <-time.After(sleep):
+					continue
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			return res, nil
 		}
-		return &chatHTTPResult{Status: resp.StatusCode, Completion: completion}, nil
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		return lastRes, nil
 	}
 
 	var lastRes *chatHTTPResult

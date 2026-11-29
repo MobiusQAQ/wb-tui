@@ -89,6 +89,11 @@ type filesIndexedMsg struct {
 	files []string
 }
 
+type compactFinishedMsg struct {
+	res *agent.CompactResult
+	err error
+}
+
 type Model struct {
 	width  int
 	height int
@@ -339,6 +344,18 @@ func pollBrowserLoginCmd(ctx context.Context, state string) tea.Cmd {
 	}
 }
 
+func (m *Model) runCompactCmd() tea.Cmd {
+	sess := m.session
+	customSystem := m.runner.CustomSystem
+	roots := m.roots
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		res, err := agent.CompactContext(ctx, sess, customSystem, roots)
+		return compactFinishedMsg{res: res, err: err}
+	}
+}
+
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 
@@ -422,6 +439,22 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.turnEvents = nil
 		m.turnCancel = nil
 		m.resizeComponents()
+		m.refreshViewport()
+
+	case compactFinishedMsg:
+		m.busy = false
+		if msg.err != nil {
+			m.addNotice("压缩上下文失败: "+msg.err.Error(), true)
+		} else if msg.res != nil {
+			m.replaySession(m.session)
+			savedTokens := msg.res.OldTokens - msg.res.NewTokens
+			if savedTokens < 0 {
+				savedTokens = 0
+			}
+			m.addNotice(fmt.Sprintf("✓ 上下文已压缩：消息从 %d 条精简为 %d 条，预估释放 %d tokens (%s -> %s)",
+				msg.res.OldCount, msg.res.NewCount, savedTokens,
+				formatTokenCount(msg.res.OldTokens), formatTokenCount(msg.res.NewTokens)), false)
+		}
 		m.refreshViewport()
 
 	case tea.MouseMsg:
@@ -1047,7 +1080,9 @@ func (m *Model) submitComposer() tea.Cmd {
 		Content: contentPayload,
 	})
 	m.session.UpdatedAt = time.Now().UnixMilli()
-	_ = wb.SaveSession(m.session)
+	if err := wb.SaveSession(m.session); err != nil {
+		m.addNotice(fmt.Sprintf("保存会话失败: %v", err), true)
+	}
 
 	displayText := raw
 	if len(attachedNotes) > 0 {
@@ -1188,6 +1223,18 @@ func (m *Model) runSlashCommand(input string) tea.Cmd {
 		}
 		m.addNotice("✓ "+msg, false)
 		return nil
+	case "/compact", "/compress":
+		if m.busy {
+			m.addNotice("当前有任务正在执行，请稍后再试", true)
+			return nil
+		}
+		if m.session == nil || len(m.session.Messages) < 4 {
+			m.addNotice("当前会话较短（少于 4 条消息），无需压缩上下文", false)
+			return nil
+		}
+		m.busy = true
+		m.addNotice("正在压缩历史上下文...", false)
+		return m.runCompactCmd()
 	case "/model", "/m":
 		if arg != "" {
 			m.switchModel(arg)

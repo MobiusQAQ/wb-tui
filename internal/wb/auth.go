@@ -219,48 +219,101 @@ func doFetchJSON(ctx context.Context, method, targetURL string, headers map[stri
 	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}
-	reqCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 
-	var bodyReader io.Reader
+	var bodyBytes []byte
 	if body != nil && method != http.MethodGet && method != http.MethodHead {
 		switch v := body.(type) {
 		case string:
-			bodyReader = strings.NewReader(v)
+			bodyBytes = []byte(v)
 		case []byte:
-			bodyReader = bytes.NewReader(v)
+			bodyBytes = v
 		default:
 			raw, err := json.Marshal(v)
 			if err != nil {
 				return nil, err
 			}
-			bodyReader = bytes.NewReader(raw)
+			bodyBytes = raw
 		}
 	}
 
-	req, err := http.NewRequestWithContext(reqCtx, method, targetURL, bodyReader)
-	if err != nil {
-		return nil, err
-	}
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
+	const maxAttempts = DefaultMaxRetries
+	var lastErr error
+	var lastRes *httpJSONResult
 
-	rawBytes, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		reqCtx, cancel := context.WithTimeout(ctx, timeout)
+		var bodyReader io.Reader
+		if len(bodyBytes) > 0 {
+			bodyReader = bytes.NewReader(bodyBytes)
+		}
+		req, err := http.NewRequestWithContext(reqCtx, method, targetURL, bodyReader)
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			cancel()
+			lastErr = err
+			if attempt < maxAttempts-1 && IsRetryableNetworkError(ctx, err) {
+				select {
+				case <-time.After(RetryBackoff(attempt)):
+					continue
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			return nil, err
+		}
+		rawBytes, readErr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		cancel()
+		if readErr != nil {
+			lastErr = readErr
+			if attempt < maxAttempts-1 && IsRetryableNetworkError(ctx, readErr) {
+				select {
+				case <-time.After(RetryBackoff(attempt)):
+					continue
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			return nil, readErr
+		}
+
+		res := &httpJSONResult{
+			Status:          resp.StatusCode,
+			OK:              resp.StatusCode >= 200 && resp.StatusCode < 300,
+			Raw:             string(rawBytes),
+			WWWAuthenticate: resp.Header.Get("WWW-Authenticate"),
+		}
+
+		// Don't retry 401 because caller handles refresh
+		if res.Status != 401 && IsRetryableHTTPStatus(res.Status) && attempt < maxAttempts-1 {
+			lastRes = res
+			sleep := RetryBackoff(attempt)
+			if retryAfter := ParseRetryAfterDuration(resp.Header.Get("Retry-After")); retryAfter > 0 {
+				sleep = retryAfter
+			}
+			select {
+			case <-time.After(sleep):
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return res, nil
 	}
-	return &httpJSONResult{
-		Status:          resp.StatusCode,
-		OK:              resp.StatusCode >= 200 && resp.StatusCode < 300,
-		Raw:             string(rawBytes),
-		WWWAuthenticate: resp.Header.Get("WWW-Authenticate"),
-	}, nil
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return lastRes, nil
 }
 
 func OpenExternalURL(targetURL string) bool {

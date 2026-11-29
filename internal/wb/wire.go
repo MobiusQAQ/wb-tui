@@ -470,6 +470,7 @@ func PrepareChat(payload map[string]any) (map[string]any, map[string]string) {
 	chat["messages"] = msgs
 	names := fitTools(chat)
 	chat["stream"] = true
+	chat["stream_options"] = map[string]any{"include_usage": true}
 	return chat, names
 }
 
