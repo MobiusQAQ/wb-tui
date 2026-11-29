@@ -446,6 +446,9 @@ func main() {
 	// Runtime limits (tool timeout, output caps, tool rounds, context window)
 	// come from tui-config.json, with WB_* environment variables taking priority.
 	agent.ApplyLimits(cfg)
+	// Client version strings feed the User-Agent; allow following the desktop
+	// client release train without rebuilding.
+	wb.ApplyClientVersions()
 
 	model := args.model
 	if model == "" {

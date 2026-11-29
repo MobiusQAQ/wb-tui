@@ -1,7 +1,12 @@
 package wb
 
+import (
+	"os"
+	"strings"
+)
+
 var (
-	Version   = "1.6.0"
+	Version   = "1.7.0"
 	Commit    = ""
 	BuildDate = ""
 )
@@ -12,14 +17,34 @@ const (
 	AuthPrefix        = "/v2/plugin"
 	AuthPlatform      = "workbuddy"
 	DefaultModel      = "deepseek-v3-2-volc"
-	ClientAppVersion  = "5.9.3"
-	ClientCLIVersion  = "2.165.0"
 	LoginPollInterval = 1500 // ms
 	LoginTimeoutMs    = 300000
 	ChatTimeoutMs     = 180000
 	TokenPendingCode  = 11217
 	AccountPending    = 12151
 )
+
+// Client version identifiers are sent in the User-Agent. They follow the
+// WorkBuddy desktop client release train, so newer clients may unlock models or
+// behavior that older ones do not. Keep them overridable instead of forcing a
+// rebuild when the desktop app moves ahead.
+var (
+	ClientAppVersion = "5.9.3"
+	ClientCLIVersion = "2.165.0"
+)
+
+// ApplyClientVersions overlays the compiled-in client versions with
+// WORKBUDDY_CLIENT_VERSION / WORKBUDDY_CLI_VERSION. Empty or blank values are
+// ignored. WORKBUDDY_USER_AGENT still wins over everything: it replaces the
+// whole header rather than a single segment.
+func ApplyClientVersions() {
+	if v := strings.TrimSpace(os.Getenv("WORKBUDDY_CLIENT_VERSION")); v != "" {
+		ClientAppVersion = v
+	}
+	if v := strings.TrimSpace(os.Getenv("WORKBUDDY_CLI_VERSION")); v != "" {
+		ClientCLIVersion = v
+	}
+}
 
 type TokenData struct {
 	AccessToken      string `json:"accessToken"`
