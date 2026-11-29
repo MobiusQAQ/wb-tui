@@ -8,6 +8,11 @@ import (
 )
 
 func (m *Model) updatePopups() {
+	if m.shellMode {
+		m.popupMode = ""
+		m.popupIdx = 0
+		return
+	}
 	val := m.composer.Value()
 	if strings.HasPrefix(val, "/") && !strings.Contains(val, "\n") && !strings.Contains(val, " ") {
 		matches := MatchSlashCommands(val)

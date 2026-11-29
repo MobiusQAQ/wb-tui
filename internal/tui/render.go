@@ -97,6 +97,21 @@ func (m *Model) renderTranscript() string {
 				prefix = "⚠ "
 			}
 			blocks = append(blocks, style.Render(WrapText(prefix+it.Text, w)))
+
+		case itemShell:
+			var out []string
+			prompt := m.theme.Success.Render("$ ")
+			out = append(out, prompt+m.theme.Accent.Render(it.Text))
+			if it.Output != "" {
+				outStyle := m.theme.Muted
+				if it.Status == toolFailed || it.IsError {
+					outStyle = m.theme.Error
+				}
+				for _, ln := range strings.Split(strings.TrimRight(it.Output, "\n"), "\n") {
+					out = append(out, outStyle.Render(ln))
+				}
+			}
+			blocks = append(blocks, strings.Join(out, "\n"))
 		}
 	}
 	return strings.Join(blocks, "\n\n")
@@ -202,6 +217,9 @@ func (m *Model) renderToolItem(it transcriptItem, w int) string {
 }
 
 func (m *Model) renderActivityLine() string {
+	if m.shellMode {
+		return " " + m.theme.Warning.Render("⚡ 命令模式：输入内容作为 shell 命令执行 · 回车/Esc 退出")
+	}
 	if m.busy {
 		elapsed := int(time.Since(m.turnStartedAt).Seconds())
 		msg := fmt.Sprintf(" %s 正在处理 (第 %d 轮 · %ds) · Esc 取消", m.spinner.View(), m.turnRound, elapsed)

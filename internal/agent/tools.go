@@ -341,6 +341,15 @@ func (l *limitedBuf) String() string {
 	return text
 }
 
+// RunShellCommand runs an arbitrary shell command for the TUI '!' shell
+// mode in the first workspace root. It reuses execBash so Windows uses
+// powershell.exe with UTF-8 I/O, POSIX uses bash -lc, and output is
+// truncated and decorated with the exit code consistently.
+func RunShellCommand(roots []string, command string) (string, error) {
+	res := execBash(context.Background(), roots, command)
+	return res.Output, res.Err
+}
+
 func execBash(ctx context.Context, roots []string, command string) ToolExecResult {
 	var cwd string
 	if len(roots) > 0 {

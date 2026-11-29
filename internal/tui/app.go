@@ -36,6 +36,7 @@ const (
 	itemAssistant
 	itemTool
 	itemNotice
+	itemShell
 )
 
 type toolStatus int
@@ -66,6 +67,12 @@ type agentEventMsg struct {
 }
 
 type agentClosedMsg struct{}
+
+type shellFinishedMsg struct {
+	command string
+	output  string
+	err     error
+}
 
 type modelsLoadedMsg struct {
 	models []wb.ModelInfo
@@ -119,6 +126,10 @@ type Model struct {
 
 	queuedMessages    []queuedMessage // user messages queued while busy
 	queueFlushPending bool            // fire queued messages once current turn ends
+
+	shellMode  bool        // '!' shell mode: composer input runs as a shell command
+	shellSeq   int         // monotonic id for shell commands
+	shellItems map[int]int // shellSeq -> index in m.items
 
 	busy          bool
 	turnRound     int
@@ -240,6 +251,7 @@ func NewModel(opts Options) Model {
 		composer:     ta,
 		spinner:      sp,
 		historyIdx:   -1,
+		shellItems:   map[int]int{},
 	}
 	if len(sess.Messages) > 0 {
 		m.replaySession(sess)
@@ -427,6 +439,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.addNotice("✓ 登录成功: "+who, false)
 			cmds = append(cmds, fetchModelsCmd())
 		}
+
+	case shellFinishedMsg:
+		m.handleShellFinished(msg)
 
 	case agentEventMsg:
 		m.handleAgentEvent(msg.ev)
