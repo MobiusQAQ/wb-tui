@@ -443,6 +443,9 @@ func main() {
 	}
 
 	cfg := wb.LoadTUIConfig()
+	// Runtime limits (tool timeout, output caps, tool rounds, context window)
+	// come from tui-config.json, with WB_* environment variables taking priority.
+	agent.ApplyLimits(cfg)
 
 	model := args.model
 	if model == "" {
