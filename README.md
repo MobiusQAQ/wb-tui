@@ -92,6 +92,21 @@ workbuddy-tui
 
 非法值（`<= 0` 或超过硬上限）会被忽略并保留上一层的生效值；环境变量只在启动时读取一次。
 
+### User-Agent 版本
+
+客户端版本号会随请求发送给服务端（`WorkBuddy/<app> WorkBuddy/<app> CLI/<cli>`）。桌面端升级后若 CLI 版本落后，可能影响模型清单下发或风控判定，因此这两个版本段也可覆盖，无需重编译：
+
+| 环境变量 | 作用 |
+| :--- | :--- |
+| `WORKBUDDY_CLIENT_VERSION` | 覆盖 `WorkBuddy/<版本>` 段（默认 `5.9.3`） |
+| `WORKBUDDY_CLI_VERSION` | 覆盖 `CLI/<版本>` 段（默认 `2.165.0`） |
+| `WORKBUDDY_USER_AGENT` | 整串 UA 覆盖，优先级最高 |
+
+```powershell
+$env:WORKBUDDY_CLIENT_VERSION = "5.11.4"
+workbuddy-tui
+```
+
 ## TUI 快捷键与斜杠命令
 
 | 快捷键 | 功能 |

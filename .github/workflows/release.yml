@@ -10,8 +10,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - run: go test -count=1 -v ./...
@@ -36,8 +36,8 @@ jobs:
             goarch: arm64
             ext: ""
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Generate Windows resources
@@ -53,13 +53,13 @@ jobs:
           mkdir -p dist
           VERSION="${GITHUB_REF_NAME#v}"
           if [[ "$GITHUB_REF_TYPE" != "tag" ]]; then
-            VERSION="1.6.0-dev"
+            VERSION="1.7.0-dev"
           fi
           COMMIT="$(git rev-parse --short HEAD)"
           DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           LDFLAGS="-s -w -X github.com/MobiusQAQ/wb-tui/internal/wb.Version=${VERSION} -X github.com/MobiusQAQ/wb-tui/internal/wb.Commit=${COMMIT} -X github.com/MobiusQAQ/wb-tui/internal/wb.BuildDate=${DATE}"
           go build -trimpath -ldflags="$LDFLAGS" -o "dist/workbuddy-tui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" ./cmd/workbuddy-tui
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: workbuddy-tui-${{ matrix.goos }}-${{ matrix.goarch }}
           path: dist/workbuddy-tui-*
@@ -71,11 +71,11 @@ jobs:
       contents: write
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
           merge-multiple: true
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: artifacts/*
           generate_release_notes: true
