@@ -1,0 +1,500 @@
+package tui
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/MobiusQAQ/wb-tui/internal/agent"
+	"github.com/MobiusQAQ/wb-tui/internal/wb"
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+func (m *Model) handleAgentEvent(ev agent.Event) {
+	switch ev.Kind {
+	case agent.EventRoundAdvance:
+		m.turnRound = ev.Round
+	case agent.EventThinkingDelta:
+		m.appendAssistantDelta("", ev.Delta)
+	case agent.EventTextDelta:
+		m.appendAssistantDelta(ev.Delta, "")
+	case agent.EventToolStart:
+		m.items = append(m.items, transcriptItem{
+			Kind:     itemTool,
+			ToolID:   ev.ToolCallID,
+			ToolName: ev.ToolName,
+			Title:    ev.Title,
+			Status:   toolRunning,
+		})
+	case agent.EventToolPermission:
+		m.pendingPerm = ev.Permission
+		for i := len(m.items) - 1; i >= 0; i-- {
+			if m.items[i].Kind == itemTool && m.items[i].ToolID == ev.ToolCallID {
+				m.items[i].Status = toolPending
+				break
+			}
+		}
+		m.resizeComponents()
+	case agent.EventToolFinished:
+		if m.pendingPerm != nil && m.pendingPerm.ToolCallID == ev.ToolCallID {
+			m.pendingPerm = nil
+			m.resizeComponents()
+		}
+		for i := len(m.items) - 1; i >= 0; i-- {
+			if m.items[i].Kind == itemTool && m.items[i].ToolID == ev.ToolCallID {
+				if ev.Result.Err != nil && ev.Result.Preview == "Rejected by user" {
+					m.items[i].Status = toolFailed
+				} else if ev.Result.Err != nil {
+					m.items[i].Status = toolFailed
+				} else {
+					m.items[i].Status = toolDone
+				}
+				m.items[i].Preview = ev.Result.Preview
+				m.items[i].Output = ev.Result.Output
+				m.items[i].Diff = ev.Result.Diff
+				break
+			}
+		}
+	case agent.EventTurnDone:
+		m.busy = false
+		m.pendingPerm = nil
+		if ev.Usage != nil {
+			m.lastUsage = ev.Usage
+		}
+	case agent.EventTurnCancelled:
+		m.busy = false
+		m.pendingPerm = nil
+		m.addNotice("已取消当前轮次", false)
+	case agent.EventTurnError:
+		m.busy = false
+		m.pendingPerm = nil
+		m.addNotice(fmt.Sprintf("请求出错: %v", ev.Err), true)
+	}
+	m.refreshViewport()
+}
+
+func (m *Model) appendAssistantDelta(textDelta, reasonDelta string) {
+	if len(m.items) > 0 && m.items[len(m.items)-1].Kind == itemAssistant {
+		last := &m.items[len(m.items)-1]
+		last.Text += textDelta
+		last.Reasoning += reasonDelta
+		return
+	}
+	m.items = append(m.items, transcriptItem{
+		Kind:      itemAssistant,
+		Text:      textDelta,
+		Reasoning: reasonDelta,
+	})
+}
+
+func (m *Model) addNotice(text string, isErr bool) {
+	m.items = append(m.items, transcriptItem{
+		Kind:    itemNotice,
+		Text:    text,
+		IsError: isErr,
+	})
+	m.refreshViewport()
+}
+
+func (m *Model) saveConfig() {
+	showT := m.showThinking
+	verbT := m.verboseTools
+	mouseE := m.mouseEnabled
+	_ = wb.SaveTUIConfig(wb.TUIConfig{
+		Model:        m.session.Model,
+		Effort:       m.session.Effort,
+		Approval:     string(m.runner.Approval),
+		Mode:         m.session.Mode,
+		Theme:        m.theme.Name,
+		ShowThinking: &showT,
+		VerboseTools: &verbT,
+		MouseEnabled: &mouseE,
+	})
+}
+
+func (m *Model) currentModelSupportsImages() bool {
+	for _, mod := range m.models {
+		if mod.ID == m.session.Model {
+			return mod.SupportsImages
+		}
+	}
+	lower := strings.ToLower(m.session.Model)
+	return strings.Contains(lower, "5v") || strings.Contains(lower, "vision") || strings.Contains(lower, "-vl")
+}
+
+func (m *Model) switchModel(idOrAlias string) {
+	id := wb.ResolveModelAlias(idOrAlias)
+	if id == "" {
+		return
+	}
+	m.session.Model = id
+	m.session.Effort = wb.ReconcileEffort(id, m.session.Effort)
+	m.saveConfig()
+	msg := "已切换模型: " + id
+	if m.session.Effort != "" {
+		msg += " (思考深度: " + m.session.Effort + ")"
+	}
+	m.addNotice(msg, false)
+}
+
+func (m *Model) submitComposer() tea.Cmd {
+	raw := strings.TrimSpace(m.composer.Value())
+	if raw == "" {
+		return nil
+	}
+	m.composer.Reset()
+	m.popupMode = ""
+	m.historyIdx = -1
+	m.resizeComponents()
+
+	if strings.HasPrefix(raw, "/") {
+		return m.runSlashCommand(raw)
+	}
+	if m.busy {
+		m.addNotice("上一轮对话仍在进行中，按 Esc 取消后再发送。", true)
+		return nil
+	}
+	if !wb.HasAuth() && !wb.HasWBIPC() {
+		m.addNotice("尚未登录 WorkBuddy 且未检测到桌面端 WBIPC，请先执行 /login 登录。", true)
+		return nil
+	}
+
+	m.history = append(m.history, raw)
+	contentPayload, attachedNotes, attachWarnings := ResolveAttachments(raw, m.pendingAttachments, m.roots, m.currentModelSupportsImages())
+	m.pendingAttachments = nil
+	for _, w := range attachWarnings {
+		m.addNotice(w, true)
+	}
+
+	if m.session.Title == "" {
+		r := []rune(raw)
+		if len(r) > 48 {
+			m.session.Title = string(r[:48])
+		} else {
+			m.session.Title = raw
+		}
+	}
+	m.session.Messages = append(m.session.Messages, wb.Message{
+		Role:    "user",
+		Content: contentPayload,
+	})
+	m.session.UpdatedAt = time.Now().UnixMilli()
+	if err := wb.SaveSession(m.session); err != nil {
+		m.addNotice(fmt.Sprintf("保存会话失败: %v", err), true)
+	}
+
+	displayText := raw
+	if len(attachedNotes) > 0 {
+		displayText += "\n[附件: " + strings.Join(attachedNotes, ", ") + "]"
+	}
+	m.items = append(m.items, transcriptItem{Kind: itemUser, Text: displayText})
+	m.autoFollow = true
+	m.busy = true
+	m.turnRound = 1
+	m.turnStartedAt = time.Now()
+	m.refreshViewport()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	m.turnCancel = cancel
+	ch := make(chan agent.Event, 64)
+	m.turnEvents = ch
+
+	go m.runner.RunTurn(ctx, m.session, m.roots, ch)
+	return waitForAgentEvent(ch)
+}
+
+func (m *Model) runSlashCommand(input string) tea.Cmd {
+	fields := strings.Fields(strings.TrimSpace(input))
+	if len(fields) == 0 {
+		return nil
+	}
+	cmd := strings.ToLower(fields[0])
+	arg := ""
+	if len(fields) > 1 {
+		arg = strings.Join(fields[1:], " ")
+	}
+
+	switch cmd {
+	case "/quit", "/exit", "/q":
+		return tea.Quit
+	case "/help", "/?":
+		m.modal = modalHelp
+		return nil
+	case "/clear":
+		m.items = nil
+		m.refreshViewport()
+		return nil
+	case "/new":
+		if m.busy {
+			m.cancelTurn()
+		}
+		m.session = &wb.Session{
+			ID:        wb.CreateSessionID(),
+			Cwd:       m.wsInfo.Root,
+			Roots:     m.roots,
+			Model:     m.session.Model,
+			Effort:    m.session.Effort,
+			Mode:      m.session.Mode,
+			CreatedAt: time.Now().UnixMilli(),
+			UpdatedAt: time.Now().UnixMilli(),
+		}
+		m.runner.ResetSessionApprovals()
+		m.items = nil
+		m.addNotice("已开启新会话: "+m.session.ID, false)
+		return nil
+	case "/thinking":
+		m.showThinking = !m.showThinking
+		m.saveConfig()
+		state := "展开"
+		if !m.showThinking {
+			state = "折叠"
+		}
+		m.addNotice("思考过程显示: "+state, false)
+		return nil
+	case "/tools":
+		m.verboseTools = !m.verboseTools
+		m.saveConfig()
+		state := "详细"
+		if !m.verboseTools {
+			state = "精简"
+		}
+		m.addNotice("工具输出模式: "+state, false)
+		return nil
+	case "/mouse":
+		m.mouseEnabled = !m.mouseEnabled
+		m.viewport.MouseWheelEnabled = m.mouseEnabled
+		m.saveConfig()
+		if m.mouseEnabled {
+			m.addNotice("已开启鼠标滚轮捕获", false)
+			return tea.EnableMouseCellMotion
+		}
+		m.addNotice("已关闭鼠标捕获（可直接用 SSH 终端划词复制）", false)
+		return tea.DisableMouse
+	case "/theme":
+		next := "light"
+		if m.theme.Name == "light" {
+			next = "dark"
+		}
+		m.theme = BuildTheme(next)
+		m.spinner.Style = m.theme.Accent
+		m.saveConfig()
+		m.addNotice("已切换主题: "+next, false)
+		return nil
+	case "/attach":
+		if arg == "" {
+			if len(m.pendingAttachments) == 0 {
+				m.addNotice("用法: /attach <文件路径> 或直接输入 @文件名；当前无待发送附件", false)
+			} else {
+				m.addNotice("待发送附件: "+strings.Join(m.pendingAttachments, ", ")+"（输入 /attach clear 清空）", false)
+			}
+			return nil
+		}
+		if strings.EqualFold(arg, "clear") {
+			m.pendingAttachments = nil
+			m.addNotice("已清空待发送附件", false)
+			return nil
+		}
+		abs := agent.PathWithinRoots(m.roots, arg)
+		if abs == "" {
+			m.addNotice("拒绝附加工作区之外的文件: "+arg, true)
+			return nil
+		}
+		if blocked, reason := agent.IsSensitivePath(abs); blocked {
+			m.addNotice(reason, true)
+			return nil
+		}
+		m.pendingAttachments = append(m.pendingAttachments, arg)
+		m.addNotice("已附加到下条消息: "+arg, false)
+		return nil
+	case "/diff":
+		overview := agent.GitDiffOverview(m.wsInfo.Root)
+		snapCount := m.runner.SnapshotCount()
+		if snapCount > 0 {
+			overview += fmt.Sprintf("\n\n本会话可 /undo 回滚的写入操作: %d 次", snapCount)
+		}
+		m.addNotice(overview, false)
+		return nil
+	case "/undo":
+		msg, err := m.runner.UndoLastEdit()
+		if err != nil {
+			m.addNotice(err.Error(), true)
+			return nil
+		}
+		m.addNotice("✓ "+msg, false)
+		return nil
+	case "/compact", "/compress":
+		if m.busy {
+			m.addNotice("当前有任务正在执行，请稍后再试", true)
+			return nil
+		}
+		if m.session == nil || len(m.session.Messages) < 4 {
+			m.addNotice("当前会话较短（少于 4 条消息），无需压缩上下文", false)
+			return nil
+		}
+		m.busy = true
+		m.addNotice("正在压缩历史上下文...", false)
+		return m.runCompactCmd()
+	case "/model", "/m":
+		if arg != "" {
+			m.switchModel(arg)
+			return nil
+		}
+		m.modal = modalModel
+		m.modalFilter = ""
+		m.modalIdx = 0
+		for i, mod := range m.models {
+			if mod.ID == m.session.Model {
+				m.modalIdx = i
+				break
+			}
+		}
+		return fetchModelsCmd()
+	case "/effort", "/reasoning":
+		if arg != "" {
+			parsed, ok := wb.ParseEffort(arg)
+			if !ok {
+				m.addNotice("思考等级只能是 minimal, low, medium, high, xhigh, max 或 off", true)
+				return nil
+			}
+			eff, errMsg := wb.ResolveEffort(m.session.Model, parsed)
+			if errMsg != "" {
+				m.addNotice(errMsg, true)
+				return nil
+			}
+			m.session.Effort = eff
+			m.saveConfig()
+			m.addNotice("思考深度已设为: "+eff, false)
+			return nil
+		}
+		m.modal = modalEffort
+		m.modalIdx = 0
+		for i, c := range wb.EffortChoices(m.session.Model) {
+			if c.Value == m.session.Effort {
+				m.modalIdx = i
+				break
+			}
+		}
+		return nil
+	case "/approval":
+		if arg != "" {
+			switch agent.ApprovalPolicy(strings.ToLower(arg)) {
+			case agent.PolicyAsk, agent.PolicyAutoEdit, agent.PolicyFullAuto, agent.PolicyStrict:
+				m.runner.SetPolicy(agent.ApprovalPolicy(strings.ToLower(arg)))
+				m.saveConfig()
+				m.addNotice("工具审批策略已设为: "+strings.ToLower(arg), false)
+			default:
+				m.addNotice("未知审批策略: "+arg+"（可选 ask / auto-edit / full-auto / strict）", true)
+			}
+			return nil
+		}
+		m.modal = modalApproval
+		m.modalIdx = 0
+		for i, o := range approvalOptions {
+			if o.Policy == m.runner.Approval {
+				m.modalIdx = i
+				break
+			}
+		}
+		return nil
+	case "/mode":
+		if arg != "" {
+			l := strings.ToLower(arg)
+			if l == "default" || l == "plan" {
+				m.session.Mode = l
+				m.saveConfig()
+				m.addNotice("运行模式已设为: "+l, false)
+			} else {
+				m.addNotice("未知模式: "+arg+"（可选 default / plan）", true)
+			}
+			return nil
+		}
+		m.modal = modalMode
+		m.modalIdx = 0
+		if m.session.Mode == "plan" {
+			m.modalIdx = 1
+		}
+		return nil
+	case "/sessions", "/resume", "/r":
+		if arg != "" {
+			s, err := wb.LoadSession(arg)
+			if err != nil {
+				m.addNotice(err.Error(), true)
+				return nil
+			}
+			if s == nil {
+				m.addNotice("找不到会话: "+arg, true)
+				return nil
+			}
+			m.session = s
+			if len(m.roots) > 0 {
+				m.session.Cwd = m.roots[0]
+				m.session.Roots = m.roots
+			}
+			m.replaySession(s)
+			m.addNotice(fmt.Sprintf("已恢复会话 %s (%d 条消息)", s.ID, len(s.Messages)), false)
+			return nil
+		}
+		m.sessionsList = wb.ListSessions()
+		m.modal = modalSessions
+		m.modalIdx = 0
+		return nil
+	case "/login":
+		if arg != "" {
+			sess, err := wb.LoginWithAPIKey(arg)
+			if err != nil {
+				m.addNotice("登录失败: "+err.Error(), true)
+				return nil
+			}
+			m.addNotice("✓ API Key 登录成功: "+sess.Account.UID, false)
+			return fetchModelsCmd()
+		}
+		m.modal = modalLogin
+		m.loginStage = loginMenu
+		m.loginAuthURL = ""
+		m.loginAPIKey = ""
+		m.loginErr = ""
+		m.modalIdx = 0
+		return nil
+	case "/logout":
+		had, _ := wb.Logout(context.Background())
+		if !had {
+			m.addNotice("当前未登录 CLI 会话", false)
+		} else {
+			m.addNotice("已退出登录并清除本地 CLI 凭据", false)
+		}
+		return nil
+	case "/status":
+		info := wb.GetStatusInfo()
+		who := "未登录"
+		if info.CLILoggedIn {
+			who = info.AuthSource
+			if info.Account != nil {
+				if info.Account.Nickname != "" {
+					who = info.Account.Nickname + " (" + info.AuthSource + ")"
+				} else if info.Account.UID != "" {
+					who = info.Account.UID + " (" + info.AuthSource + ")"
+				}
+			}
+		}
+		ipc := "未运行"
+		if info.DesktopWBIPCRunning {
+			ipc = "运行中"
+		}
+		usageStr := "暂无"
+		if m.session.Stats != nil && m.session.Stats.TotalTokens > 0 {
+			usageStr = fmt.Sprintf("输入 %d · 输出 %d · 合计 %d tokens (%d 轮)",
+				m.session.Stats.PromptTokens, m.session.Stats.CompletionTokens, m.session.Stats.TotalTokens, m.session.Stats.Turns)
+		}
+		extraSys := "无"
+		if extra := agent.ExtraSystemPrompt(m.runner.CustomSystem); extra != "" {
+			extraSys = fmt.Sprintf("已注入 (%d 字符)", len([]rune(extra)))
+		}
+		m.addNotice(fmt.Sprintf("账号: %s\n接口: %s\n凭据: %s\n配置: %s\n桌面端 WBIPC: %s\n模型来源: %s\n扩展系统提示: %s\n会话用量: %s",
+			who, info.Endpoint, info.AuthFile, wb.ConfigFilePath(), ipc, m.modelsSource, extraSys, usageStr), false)
+		return nil
+	default:
+		m.addNotice("未知命令: "+cmd+"（输入 /help 查看所有命令）", true)
+		return nil
+	}
+}
