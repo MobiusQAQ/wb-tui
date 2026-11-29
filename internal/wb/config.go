@@ -16,6 +16,14 @@ type TUIConfig struct {
 	ShowThinking *bool  `json:"showThinking,omitempty"`
 	VerboseTools *bool  `json:"verboseTools,omitempty"`
 	MouseEnabled *bool  `json:"mouseEnabled,omitempty"`
+
+	// Runtime limits. Omit to keep the built-in defaults; environment variables
+	// (WB_CMD_TIMEOUT_MS, WB_MAX_TOOL_ROUNDS, ...) take precedence when set.
+	CommandTimeoutMs   int `json:"commandTimeoutMs,omitempty"`
+	MaxToolOutputRunes int `json:"maxToolOutputRunes,omitempty"`
+	MaxCmdOutputBytes  int `json:"maxCmdOutputBytes,omitempty"`
+	MaxToolRounds      int `json:"maxToolRounds,omitempty"`
+	ContextWindowMsgs  int `json:"contextWindowMsgs,omitempty"`
 }
 
 func ConfigFilePath() string {

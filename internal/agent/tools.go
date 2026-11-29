@@ -12,17 +12,18 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"time"
 	"unicode/utf8"
 
 	"github.com/MobiusQAQ/wb-tui/internal/wb"
 	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
-const (
-	MaxToolOutputRunes = 8000
-	MaxCmdOutputBytes  = 20000
-	CmdTimeout         = 60 * time.Second
+// Tool limits are variables rather than constants so ApplyLimits can override
+// them from tui-config.json or WB_* environment variables at startup.
+var (
+	MaxToolOutputRunes = DefaultMaxToolOutputRunes
+	MaxCmdOutputBytes  = DefaultMaxCmdOutputBytes
+	CmdTimeout         = DefaultCmdTimeout
 )
 
 func AllTools() []wb.ToolDef {

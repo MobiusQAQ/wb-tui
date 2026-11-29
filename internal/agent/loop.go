@@ -14,7 +14,10 @@ import (
 	"github.com/MobiusQAQ/wb-tui/internal/wb"
 )
 
-const MaxToolRounds = 500
+var (
+	MaxToolRounds     = DefaultMaxToolRounds
+	ContextWindowMsgs = DefaultContextWindowMsgs
+)
 
 type ApprovalPolicy string
 
@@ -213,8 +216,8 @@ func windowMessages(msgs []wb.Message) []wb.Message {
 			rest = append(rest, m)
 		}
 	}
-	if len(rest) > 80 {
-		rest = rest[len(rest)-80:]
+	if n := ContextWindowMsgs; n > 0 && len(rest) > n {
+		rest = rest[len(rest)-n:]
 	}
 	for len(rest) > 0 && rest[0].Role == "tool" {
 		rest = rest[1:]

@@ -60,6 +60,38 @@ workbuddy-tui --mode plan           # 只读规划模式
 workbuddy-tui --no-mouse            # 启动时关闭鼠标捕获，方便直接 SSH 划词复制
 ```
 
+## 运行上限配置
+
+工具超时、输出上限、单轮工具轮次与上下文窗口都可调，不必重编译。优先级：**环境变量 > `~/.workbuddy-cli/tui-config.json` > 内置默认值**。
+
+| 配置字段 | 环境变量 | 默认值 | 说明 |
+| :--- | :--- | ---: | :--- |
+| `commandTimeoutMs` | `WB_CMD_TIMEOUT_MS` | `60000` | 单条 bash / PowerShell 命令超时（毫秒），上限 30 分钟 |
+| `maxToolOutputRunes` | `WB_MAX_TOOL_OUTPUT_RUNES` | `8000` | 单个工具结果回灌给模型的字符上限，上限 200000 |
+| `maxCmdOutputBytes` | `WB_MAX_CMD_OUTPUT_BYTES` | `20000` | 命令输出缓冲上限（字节），上限 2000000 |
+| `maxToolRounds` | `WB_MAX_TOOL_ROUNDS` | `500` | 单轮对话最多模型调用次数，上限 5000 |
+| `contextWindowMsgs` | `WB_CONTEXT_WINDOW_MSGS` | `80` | 发送给模型的消息条数上限，上限 4000 |
+
+例如把命令超时放宽到 10 分钟、上下文窗口放到 200 条：
+
+```json
+{
+  "model": "hy4",
+  "commandTimeoutMs": 600000,
+  "maxToolRounds": 1200,
+  "contextWindowMsgs": 200
+}
+```
+
+或在单次运行时覆盖（适合脚本 / CI）：
+
+```powershell
+$env:WB_CMD_TIMEOUT_MS = "600000"
+workbuddy-tui
+```
+
+非法值（`<= 0` 或超过硬上限）会被忽略并保留上一层的生效值；环境变量只在启动时读取一次。
+
 ## TUI 快捷键与斜杠命令
 
 | 快捷键 | 功能 |
