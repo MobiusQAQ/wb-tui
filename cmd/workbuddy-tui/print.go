@@ -103,10 +103,22 @@ func preparePrintSession(args cliArgs) (*wb.Session, []string, string, error) {
 		}
 	}
 
+	// Resolve `-s @file` before handing the value to the prompt builder: the
+	// interactive path does this in main(); without it print mode would send the
+	// literal "@<path>" string as the system prompt.
+	customSystem := args.systemPrompt
+	if customSystem != "" {
+		resolved, err := agent.ResolveSystemArg(customSystem)
+		if err != nil {
+			return nil, nil, "", err
+		}
+		customSystem = resolved
+	}
+
 	// The system prompt always comes first; EnsureWorkspaceSystemPrompt also
 	// appends the user's custom/plugin prompt (ExtraSystemPrompt).
 	session.Messages = append([]wb.Message{{Role: "system", Content: ""}}, session.Messages...)
-	agent.EnsureWorkspaceSystemPrompt(session, roots, args.systemPrompt)
+	agent.EnsureWorkspaceSystemPrompt(session, roots, customSystem)
 	return session, roots, cwd, nil
 }
 

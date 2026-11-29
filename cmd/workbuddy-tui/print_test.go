@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -76,5 +78,24 @@ func TestPrintResultJSONShape(t *testing.T) {
 	}
 	if !r.OK || r.Text != "hi" {
 		t.Fatalf("unexpected: %+v", r)
+	}
+}
+
+func TestPreparePrintSessionResolvesSystemFile(t *testing.T) {
+	dir := t.TempDir()
+	sysFile := filepath.Join(dir, "sys.md")
+	if err := os.WriteFile(sysFile, []byte("CUSTOM_SYSTEM_MARKER"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	session, _, _, err := preparePrintSession(cliArgs{systemPrompt: "@" + sysFile})
+	if err != nil {
+		t.Fatalf("preparePrintSession: %v", err)
+	}
+	content, _ := session.Messages[0].Content.(string)
+	if !strings.Contains(content, "CUSTOM_SYSTEM_MARKER") {
+		t.Fatalf("system file content missing, got: %q", content)
+	}
+	if strings.Contains(content, "@"+sysFile) {
+		t.Fatalf("raw @path leaked into system prompt")
 	}
 }
