@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestWorkspaceBoundaryAndTools(t *testing.T) {
@@ -116,5 +117,19 @@ func TestSensitivePathAndUndoAndExtraSystem(t *testing.T) {
 	loaded := ExtraSystemPrompt("")
 	if len(loaded) != 6500 {
 		t.Fatalf("expected full 6500-char prompt without truncation, got %d", len(loaded))
+	}
+}
+
+func TestTimeoutMessageReflectsConfiguredTimeout(t *testing.T) {
+	resetForTest(t)
+	old := CmdTimeout
+	t.Cleanup(func() { CmdTimeout = old })
+	CmdTimeout = 200 * time.Millisecond
+	res := execBash(context.Background(), []string{t.TempDir()}, "sleep 5")
+	if !strings.Contains(res.Output, "timed out after 200ms") {
+		t.Fatalf("timeout message should reflect CmdTimeout, got: %q", res.Output)
+	}
+	if strings.Contains(res.Output, "60s") {
+		t.Fatalf("stale hardcoded 60s leaked into message: %q", res.Output)
 	}
 }
