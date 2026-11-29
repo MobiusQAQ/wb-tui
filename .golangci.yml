@@ -1,0 +1,22 @@
+run:
+  timeout: 5m
+
+linters:
+  enable:
+    - errcheck
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+    - misspell
+    - unconvert
+    - bodyclose
+    - rowserrcheck
+    - errorlint
+
+issues:
+  exclude-rules:
+    # Tests intentionally ignore some errors (cleanup, best-effort assertions).
+    - path: _test\.go
+      linters:
+        - errcheck

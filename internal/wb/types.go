@@ -6,7 +6,7 @@ import (
 )
 
 var (
-	Version   = "1.7.0"
+	Version   = "1.8.0"
 	Commit    = ""
 	BuildDate = ""
 )
@@ -178,11 +178,11 @@ type ParsedToolCall struct {
 }
 
 type UsageInfo struct {
-	PromptTokens     int
-	CompletionTokens int
-	TotalTokens      int
-	ReasoningTokens  int
-	Estimated        bool
+	PromptTokens     int  `json:"promptTokens,omitempty"`
+	CompletionTokens int  `json:"completionTokens,omitempty"`
+	TotalTokens      int  `json:"totalTokens,omitempty"`
+	ReasoningTokens  int  `json:"reasoningTokens,omitempty"`
+	Estimated        bool `json:"estimated,omitempty"`
 }
 
 type CompletionResult struct {
@@ -205,13 +205,13 @@ type ChatOptions struct {
 }
 
 type StatusInfo struct {
-	CLILoggedIn          bool         `json:"cliLoggedIn"`
-	AuthFile             string       `json:"authFile"`
-	Endpoint             string       `json:"endpoint"`
-	Account              *AccountInfo `json:"account"`
-	ExpiresAt            string       `json:"expiresAt,omitempty"`
-	AuthSource           string       `json:"authSource,omitempty"`
-	Domain               string       `json:"domain,omitempty"`
-	APIOrigin            string       `json:"apiOrigin,omitempty"`
-	DesktopWBIPCRunning  bool         `json:"desktopWbicpRunning"`
+	CLILoggedIn         bool         `json:"cliLoggedIn"`
+	AuthFile            string       `json:"authFile"`
+	Endpoint            string       `json:"endpoint"`
+	Account             *AccountInfo `json:"account"`
+	ExpiresAt           string       `json:"expiresAt,omitempty"`
+	AuthSource          string       `json:"authSource,omitempty"`
+	Domain              string       `json:"domain,omitempty"`
+	APIOrigin           string       `json:"apiOrigin,omitempty"`
+	DesktopWBIPCRunning bool         `json:"desktopWbicpRunning"`
 }

@@ -31,11 +31,11 @@ const (
 
 // Upper bounds guard against a typo turning into a runaway process.
 const (
-	maxCmdTimeoutMs       = 30 * 60 * 1000 // 30 minutes
-	maxToolOutputRunes    = 200000
-	maxCmdOutputBytes     = 2000000
-	maxToolRounds         = 5000
-	maxContextWindowMsgs  = 4000
+	maxCmdTimeoutMs      = 30 * 60 * 1000 // 30 minutes
+	maxToolOutputRunes   = 200000
+	maxCmdOutputBytes    = 2000000
+	maxToolRounds        = 5000
+	maxContextWindowMsgs = 4000
 )
 
 // ApplyLimits overrides the runtime limits below with values from the TUI config
