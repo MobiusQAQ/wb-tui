@@ -60,6 +60,36 @@ workbuddy-tui --mode plan           # 只读规划模式
 workbuddy-tui --no-mouse            # 启动时关闭鼠标捕获，方便直接 SSH 划词复制
 ```
 
+## 非交互模式（脚本 / CI）
+
+`-p` 单次问答后退出，答案写 stdout，可直接管道或重定向：
+
+```bash
+workbuddy-tui -p "总结这个仓库的架构" > answer.md
+git diff | workbuddy-tui -p "写一条符合规范的 commit message"
+cat error.log | workbuddy-tui -p --json "定位根因" | jq -r .text
+```
+
+需要读写文件或跑命令时加 `--tools`：
+
+```bash
+workbuddy-tui --tools --approval full-auto -p "把 internal/tui 里的 println 换成 log"
+```
+
+`--tools` **默认拒绝**写文件与执行命令（只读放行），必须显式选择策略：
+`--approval auto-edit`（写放行、命令仍需确认已无意义，等同于放行写入）或
+`--approval full-auto`（全部放行，等同于无沙箱 shell 权限）。
+
+| 参数 | 说明 |
+| :--- | :--- |
+| `-p, --print <prompt>` | 单次执行；prompt 也可从 stdin 管道传入 |
+| `--tools` | 启用工具循环（read_file / list_dir / write_file / bash），隐含 `-p` |
+| `--json` | 输出 `{"ok":true,"text":...,"sessionId":...,"usage":{...}}` |
+| `-c` / `-r <id>` | 续接已有会话，与 TUI 共享同一份 `sessions/*.json` |
+
+退出码：`0` 成功；`1` 失败（错误写 stderr，`--json` 模式下写 stdout 的 `error` 字段）。
+思考过程与工具日志始终走 stderr，`> out.txt` 拿到的只有答案。
+
 ## 运行上限配置
 
 工具超时、输出上限、单轮工具轮次与上下文窗口都可调，不必重编译。优先级：**环境变量 > `~/.workbuddy-cli/tui-config.json` > 内置默认值**。

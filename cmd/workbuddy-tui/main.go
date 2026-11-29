@@ -16,27 +16,30 @@ import (
 )
 
 type cliArgs struct {
-	command        string
-	model          string
-	effort         string
-	approval       agent.ApprovalPolicy
-	approvalSet    bool
-	mode           string
-	modeSet        bool
-	systemPrompt   string
-	cwd            string
-	addDirs        []string
-	continueSess   bool
-	resumeID       string
-	hasResumeFlag  bool
-	noBrowser      bool
-	apiKey         bool
-	includeAll     bool
-	staticModels   bool
-	asJson         bool
-	noMouse        bool
-	theme          string
-	themeSet       bool
+	command       string
+	model         string
+	effort        string
+	approval      agent.ApprovalPolicy
+	approvalSet   bool
+	mode          string
+	modeSet       bool
+	systemPrompt  string
+	cwd           string
+	addDirs       []string
+	continueSess  bool
+	resumeID      string
+	hasResumeFlag bool
+	noBrowser     bool
+	apiKey        bool
+	includeAll    bool
+	staticModels  bool
+	asJson        bool
+	noMouse       bool
+	theme         string
+	themeSet      bool
+	printMode     bool
+	printTools    bool
+	positional    []string
 }
 
 func parseCLI(raw []string) cliArgs {
@@ -154,12 +157,21 @@ func parseCLI(raw []string) cliArgs {
 			out.asJson = true
 		case a == "--no-mouse":
 			out.noMouse = true
+		case a == "-p" || a == "--print":
+			out.printMode = true
+		case a == "--tools":
+			out.printTools = true
+			out.printMode = true
 		case a == "--theme":
 			out.theme = nextVal()
 			out.themeSet = true
 		case strings.HasPrefix(a, "--theme="):
 			out.theme = strings.TrimPrefix(a, "--theme=")
 			out.themeSet = true
+		default:
+			if !strings.HasPrefix(a, "-") {
+				out.positional = append(out.positional, a)
+			}
 		}
 	}
 	return out
@@ -181,6 +193,12 @@ func printHelp() {
   continue                          继续当前目录最近一次会话
   resume [id]                       恢复指定 id/前缀 的会话
   version                           查看版本号
+
+非交互模式:
+  -p, --print <prompt>              单次问答后退出（答案写 stdout，可直接管道/重定向）
+  --tools                           在 -p 模式下启用工具循环（read/write/bash），
+                                    需配合 --approval；默认 strict 只读，full-auto 才放行写入与命令
+  --json                            与 -p 合用，输出 {"ok":true,"text":...,"usage":...} 结构化结果
 
 TUI 选项:
   -c, --continue                    继续当前目录最近一条会话
@@ -449,6 +467,12 @@ func main() {
 	// Client version strings feed the User-Agent; allow following the desktop
 	// client release train without rebuilding.
 	wb.ApplyClientVersions()
+
+	// Non-interactive mode: one turn, answer on stdout, then exit. Used by
+	// scripts and CI (`workbuddy-tui -p "..."`, optionally with --tools).
+	if args.printMode {
+		os.Exit(runPrint(args, strings.Join(args.positional, " ")))
+	}
 
 	model := args.model
 	if model == "" {
