@@ -364,16 +364,20 @@ func execBash(ctx context.Context, roots []string, command string) ToolExecResul
 	}
 	exitCode := 0
 	if err != nil {
+		// Check the deadline BEFORE ExitError: a command killed by the timeout
+		// context surfaces as *exec.ExitError with code -1, so testing ExitError
+		// first silently reported timeouts as a plain non-zero exit.
+		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+			limit := CmdTimeout.String()
+			return ToolExecResult{
+				Output:  truncateRunes(out.String()+"\n[command timed out after "+limit+"]", MaxToolOutputRunes),
+				Preview: "Timed out (" + limit + ")",
+				Err:     err,
+			}
+		}
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
 			exitCode = exitErr.ExitCode()
-		} else if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-			text := out.String()
-			return ToolExecResult{
-				Output:  truncateRunes(text+"\n[command timed out after 60s]", MaxToolOutputRunes),
-				Preview: "Timed out (60s)",
-				Err:     err,
-			}
 		} else {
 			return ToolExecResult{
 				Output:  fmt.Sprintf("执行失败: %v", err),
