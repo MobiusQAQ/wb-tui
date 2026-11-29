@@ -205,6 +205,9 @@ func (m *Model) renderActivityLine() string {
 	if m.busy {
 		elapsed := int(time.Since(m.turnStartedAt).Seconds())
 		msg := fmt.Sprintf(" %s 正在处理 (第 %d 轮 · %ds) · Esc 取消", m.spinner.View(), m.turnRound, elapsed)
+		if len(m.queuedMessages) > 0 {
+			msg += "   " + m.theme.Accent.Render(fmt.Sprintf("📥 排队 %d 条 (留空 Enter 插队)", len(m.queuedMessages)))
+		}
 		if !m.autoFollow {
 			msg += "   " + m.theme.Accent.Render("↓ 有新内容 (PgDn)")
 		}
@@ -212,6 +215,9 @@ func (m *Model) renderActivityLine() string {
 	}
 	if m.statusToast != "" {
 		return " " + m.theme.Warning.Render(m.statusToast)
+	}
+	if len(m.queuedMessages) > 0 {
+		return " " + m.theme.Accent.Render(fmt.Sprintf("📥 排队 %d 条 (Enter 发送)", len(m.queuedMessages)))
 	}
 	if len(m.pendingAttachments) > 0 {
 		return " " + m.theme.Accent.Render("📎 待发送附件: "+strings.Join(m.pendingAttachments, ", ")+" (/attach clear)")

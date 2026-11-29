@@ -117,6 +117,9 @@ type Model struct {
 	pendingAttachments []string
 	lastUsage          *wb.UsageInfo
 
+	queuedMessages    []queuedMessage // user messages queued while busy
+	queueFlushPending bool            // fire queued messages once current turn ends
+
 	busy          bool
 	turnRound     int
 	turnStartedAt time.Time
@@ -137,15 +140,15 @@ type Model struct {
 	slashItems []SlashCommand
 	fileItems  []string
 
-	modal         modalKind
-	modalIdx      int
-	modalFilter   string
-	sessionsList  []*wb.Session
-	loginStage    loginStage
-	loginAuthURL  string
-	loginAPIKey   string
-	loginErr      string
-	loginCancel   context.CancelFunc
+	modal        modalKind
+	modalIdx     int
+	modalFilter  string
+	sessionsList []*wb.Session
+	loginStage   loginStage
+	loginAuthURL string
+	loginAPIKey  string
+	loginErr     string
+	loginCancel  context.CancelFunc
 
 	statusToast string
 }
@@ -427,7 +430,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case agentEventMsg:
 		m.handleAgentEvent(msg.ev)
-		if m.turnEvents != nil {
+		// A turn just ended (done/cancelled/error). If an Enter-insert was
+		// requested while busy, launch the queued turn now. Flush FIRST: when a
+		// new turn starts it replaces m.turnEvents, so re-registering the old
+		// channel afterwards would deliver agentClosedMsg and clobber it.
+		if cmd := m.maybeFlushQueued(); cmd != nil {
+			cmds = append(cmds, cmd)
+		} else if m.turnEvents != nil {
 			cmds = append(cmds, waitForAgentEvent(m.turnEvents))
 		}
 

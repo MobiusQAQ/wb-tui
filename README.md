@@ -12,7 +12,7 @@
   - 流式 Markdown + 代码块渲染 + 精确 CJK 中文显示宽度换行。
   - 可折叠的模型思考过程（`Ctrl+T` / `/thinking`）。
   - 实时工具调用卡片（`read_file`、`list_dir`、`write_file` 附带 Diff 预览、`bash`）。
-  - 交互式权限审批栏（`[y]` 允许本次 / `[a]` 本会话始终允许 / `[n]` 拒绝），支持 `ask`、`auto-edit`、`full-auto`、`strict` 四种策略及 `plan` 只读模式。
+  - 交互式权限审批栏（`[y]` 允许本次 / `[a]` 本会话始终允许 / `[n]` 拒绝），支持 `ask`、`auto-edit`、`full-auto`、`turbo`、`strict` 五种策略及 `plan` 只读模式。
   - `/` 斜杠命令自动补全弹窗与 `@` 工作区文件模糊引用弹窗（自动内联文本/图片附件）。
   - 交互式 `/model`、`/effort`、`/sessions`、`/approval`、`/mode`、`/login` 面板，以及 `/undo`（文件回滚）、`/diff`（Git 变更摘要）、`/attach`（文本/多模态图片附件）。
   - 配置持久化（`~/.workbuddy-cli/tui-config.json`）、会话 Token 用量与上下文占比显示、完整支持无截断自定义系统提示词（`-s @file`、`WORKBUDDY_TUI_SYSTEM`、`~/.workbuddy-cli/{tui-system,god-mode-lite,god-mode}.md`）及敏感凭据路径保护（拦截 `auth.json`、`.ssh`、`.env` 等）。
@@ -56,6 +56,7 @@ workbuddy-tui -c                    # 继续当前目录最近一条会话
 workbuddy-tui -r wb_abc123          # 恢复指定 ID/前缀 的会话
 workbuddy-tui -m hy4 --effort high  # 指定模型与思考深度
 workbuddy-tui --approval auto-edit  # 自动放行文件读写，执行命令前确认
+workbuddy-tui --approval turbo      # 同意所有命令，越过工作区边界读写任意路径（最激进）
 workbuddy-tui --mode plan           # 只读规划模式
 workbuddy-tui --no-mouse            # 启动时关闭鼠标捕获，方便直接 SSH 划词复制
 ```
@@ -77,8 +78,9 @@ workbuddy-tui --tools --approval full-auto -p "把 internal/tui 里的 println �
 ```
 
 `--tools` **默认拒绝**写文件与执行命令（只读放行），必须显式选择策略：
-`--approval auto-edit`（写放行、命令仍需确认已无意义，等同于放行写入）或
-`--approval full-auto`（全部放行，等同于无沙箱 shell 权限）。
+`--approval auto-edit`（写放行、命令仍需确认已无意义，等同于放行写入）、
+`--approval full-auto`（全部放行，等同于无沙箱 shell 权限）或
+`--approval turbo`（同意所有命令，越过工作区边界读写任意路径，全程无确认，最激进）。
 
 | 参数 | 说明 |
 | :--- | :--- |

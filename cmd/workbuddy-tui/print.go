@@ -214,7 +214,7 @@ func runPrint(args cliArgs, positional string) int {
 				// Non-interactive: approve once only when the caller opted into a
 				// policy that allows it; otherwise deny with a hint.
 				decision := agent.PermDeny
-				if runner.Approval == agent.PolicyFullAuto || runner.Approval == agent.PolicyAutoEdit {
+				if runner.Approval == agent.PolicyFullAuto || runner.Approval == agent.PolicyTurbo || runner.Approval == agent.PolicyAutoEdit {
 					decision = agent.PermAllowOnce
 				}
 				if ev.Permission != nil {
@@ -223,7 +223,7 @@ func runPrint(args cliArgs, positional string) int {
 					default:
 					}
 					if decision == agent.PermDeny {
-						fmt.Fprintf(os.Stderr, "[tool] denied %s (非交互模式; 用 --approval full-auto 放行)\n", ev.ToolName)
+						fmt.Fprintf(os.Stderr, "[tool] denied %s (非交互模式; 用 --approval full-auto/turbo 放行)\n", ev.ToolName)
 					}
 				}
 			case agent.EventTurnError:

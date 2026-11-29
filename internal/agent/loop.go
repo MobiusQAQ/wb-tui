@@ -25,6 +25,7 @@ const (
 	PolicyAsk      ApprovalPolicy = "ask"       // Auto-allow read_file/list_dir; prompt on write_file/bash
 	PolicyAutoEdit ApprovalPolicy = "auto-edit" // Auto-allow reads/writes; prompt on bash
 	PolicyFullAuto ApprovalPolicy = "full-auto" // Auto-allow all workspace tools
+	PolicyTurbo    ApprovalPolicy = "turbo"     // Auto-approve everything and bypass workspace path boundaries
 	PolicyStrict   ApprovalPolicy = "strict"    // Prompt on read_file, write_file, bash
 )
 
@@ -95,6 +96,13 @@ func (r *Runner) SetPolicy(policy ApprovalPolicy) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.Approval = policy
+}
+
+// currentPolicy reads the active policy under lock for tool execution.
+func (r *Runner) currentPolicy() ApprovalPolicy {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.Approval
 }
 
 func (r *Runner) ResetSessionApprovals() {
@@ -189,7 +197,7 @@ func (r *Runner) needsApproval(name string) bool {
 		return false
 	}
 	switch r.Approval {
-	case PolicyFullAuto:
+	case PolicyFullAuto, PolicyTurbo:
 		return false
 	case PolicyAutoEdit:
 		return name == "bash" || name == "shell"
@@ -493,7 +501,7 @@ func (r *Runner) RunTurn(ctx context.Context, session *wb.Session, roots []strin
 					Result:     ToolExecResult{Output: toolOutput, Preview: "Rejected by user", Err: errors.New("rejected")},
 				}
 			} else {
-				execRes := ExecuteTool(ctx, roots, tc.Name, args)
+				execRes := ExecuteTool(ctx, roots, tc.Name, args, r.currentPolicy())
 				if errors.Is(execRes.Err, context.Canceled) || ctx.Err() != nil {
 					if err := finishCancelledTools(session, res.ToolCalls, idx); err != nil {
 						events <- Event{Kind: EventTurnError, Err: fmt.Errorf("保存取消工具状态失败: %w", err)}

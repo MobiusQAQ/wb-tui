@@ -62,6 +62,46 @@ func samePath(a, b string) bool {
 	return filepath.Clean(a) == filepath.Clean(b)
 }
 
+// ResolvePath resolves target to an absolute path for tool execution.
+// PolicyTurbo intentionally bypasses the workspace boundary: any path on the
+// local filesystem becomes reachable. Every other policy stays inside roots.
+func ResolvePath(roots []string, target string, policy ApprovalPolicy) string {
+	if policy == PolicyTurbo {
+		return resolveAbsolutePath(roots, target)
+	}
+	return PathWithinRoots(roots, target)
+}
+
+// resolveAbsolutePath expands target relative to the first root (the cwd) and
+// follows symlinks, but performs no containment check.
+func resolveAbsolutePath(roots []string, target string) string {
+	t := strings.TrimSpace(target)
+	if t == "" {
+		t = "."
+	}
+	var resolved string
+	if filepath.IsAbs(t) {
+		resolved = filepath.Clean(t)
+	} else {
+		base := "."
+		for _, r := range roots {
+			if r != "" {
+				base = r
+				break
+			}
+		}
+		resolved = filepath.Clean(filepath.Join(base, t))
+	}
+	if real, err := filepath.EvalSymlinks(resolved); err == nil {
+		return filepath.Clean(real)
+	}
+	parent := filepath.Dir(resolved)
+	if realParent, err := filepath.EvalSymlinks(parent); err == nil {
+		return filepath.Clean(filepath.Join(realParent, filepath.Base(resolved)))
+	}
+	return resolved
+}
+
 func PathWithinRoots(roots []string, target string) string {
 	var list []string
 	for _, r := range roots {

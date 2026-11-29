@@ -15,7 +15,7 @@ type SlashCommand struct {
 var SlashCommands = []SlashCommand{
 	{Name: "/model", Aliases: []string{"/m"}, Description: "切换模型（实时扫描服务端模型）", Hint: "[model_id|alias]"},
 	{Name: "/effort", Aliases: []string{"/reasoning"}, Description: "切换思考深度（minimal/low/medium/high/xhigh/max/off）", Hint: "[level]"},
-	{Name: "/approval", Description: "设置工具审批策略（ask/auto-edit/full-auto/strict）", Hint: "[policy]"},
+	{Name: "/approval", Description: "设置工具审批策略（ask/auto-edit/full-auto/turbo/strict）", Hint: "[policy]"},
 	{Name: "/mode", Description: "切换运行模式（default Agent / plan 只读规划）", Hint: "[default|plan]"},
 	{Name: "/sessions", Aliases: []string{"/resume", "/r"}, Description: "浏览并恢复历史会话", Hint: ""},
 	{Name: "/new", Description: "新建空白会话", Hint: ""},

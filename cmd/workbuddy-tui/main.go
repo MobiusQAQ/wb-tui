@@ -197,7 +197,7 @@ func printHelp() {
 非交互模式:
   -p, --print <prompt>              单次问答后退出（答案写 stdout，可直接管道/重定向）
   --tools                           在 -p 模式下启用工具循环（read/write/bash），
-                                    需配合 --approval；默认 strict 只读，full-auto 才放行写入与命令
+                                    需配合 --approval；默认 strict 只读，full-auto/turbo 才放行写入与命令
   --json                            与 -p 合用，输出 {"ok":true,"text":...,"usage":...} 结构化结果
 
 TUI 选项:
@@ -206,7 +206,7 @@ TUI 选项:
   -m, --model <id|alias>            指定模型或别名（如 hy4, deepseek, glm）
   --effort <level>                  思考深度: minimal|low|medium|high|xhigh|max|off
   -s, --system <prompt|@file>       附加系统提示词（支持 @文件路径，不截断）
-  --approval <policy>               审批策略: ask (默认)|auto-edit|full-auto|strict
+  --approval <policy>               审批策略: ask (默认)|auto-edit|full-auto|turbo|strict
   --mode <mode>                     运行模式: default|plan
   -C, --cwd <dir>                   指定工作目录（默认为当前目录）
   --add-dir <dir>                   额外放行的工作目录（可多次指定）
