@@ -37,6 +37,13 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 	}
 	m.statusToast = ""
 
+	// Modals are handled first: when a permission request arrived while a panel
+	// was open, Enter used to grant "允许本次" invisibly (the panel was the only
+	// thing rendered), so the user approved write_file/bash by accident.
+	if m.modal != modalNone {
+		return m.handleModalKey(msg)
+	}
+
 	if m.pendingPerm != nil {
 		switch key {
 		case "y", "Y", "enter":
@@ -50,10 +57,6 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 			return nil
 		}
 		return nil
-	}
-
-	if m.modal != modalNone {
-		return m.handleModalKey(msg)
 	}
 
 	switch key {

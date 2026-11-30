@@ -4,6 +4,54 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Startup no longer waits 5 seconds on terminals that ignore the OSC 11 query
+  (Windows ConPTY, mosh, bare ptys, CI runners): bubbletea's package `init()`
+  queried the background colour before `main` ran, and termenv blocked for
+  `OSCTimeout`. `internal/termfix` now pins the assumed background first;
+  `WB_TERM_BACKGROUND=light|dark` overrides it.
+- `bash` tool no longer freezes the turn when a command leaves a background child
+  holding the output pipe (`sleep 3; echo hi`, `npm run dev &`), and timeouts /
+  cancellations now reap the whole process group instead of orphaned
+  grandchildren.
+- `write_file` can no longer escape the workspace through a dangling symlink.
+- `plan` mode actually refuses `write_file` / `bash` instead of only hiding them
+  from the tool schema.
+- Streaming tool calls that omit `index` no longer merge into one mangled call.
+- A 200 response carrying an error envelope (or a non-SSE body) is reported as an
+  error instead of an empty completion.
+- A single request timeout is no longer retried three times (~9 minutes of dead
+  air), and the message names the phase that timed out.
+- `Retry-After` in HTTP-date form is honoured (still capped at 10s).
+- Session/auth/config writes use unique temp names, so the UI and the agent loop
+  can no longer truncate each other's half-written JSON.
+- `logout` reports a failed credential removal instead of claiming success.
+- TUI: a permission prompt arriving while a panel is open is no longer granted
+  invisibly by that panel's Enter key.
+- TUI: the autocomplete popup scrolls with the selection, so Enter can no longer
+  run a command that is off-screen (including `/quit`).
+- TUI: an unauthenticated Enter keeps the prompt instead of clearing it.
+- TUI: `/sessions` and `/new` refuse to switch sessions mid-turn.
+- TUI: cancelled turns finalise tool cards instead of spinning forever.
+- TUI: `/compact` flushes queued messages and shows a sane elapsed time.
+- TUI: concurrent `!` shell commands fill in the right transcript entry.
+- TUI: diff rows and `!` output wrap by display width (ANSI bytes are no longer
+  counted as columns, wide lines are no longer clipped).
+- `--approval` and `--effort` are validated in both the TUI and `-p` mode, which
+  now also honours `tui-config.json` defaults for model/effort/mode — but `-p`
+  deliberately keeps its documented deny-by-default tool policy instead of
+  inheriting an interactive `full-auto`.
+- Windows: cancelled or timed-out commands are killed as a process tree
+  (`taskkill /T /F` with `CREATE_NEW_PROCESS_GROUP`), so grandchildren no longer
+  survive or keep `Wait()` blocked.
+- `-p --tools -s @file` keeps the custom system prompt; `-p -r` no longer piles up
+  a stale system message per resume.
+- Compaction no longer produces an orphan `tool` message (and skips writing when
+  it would not reduce the history).
+
 ## [1.8.1] - 2026-11-29
 
 ### Fixed

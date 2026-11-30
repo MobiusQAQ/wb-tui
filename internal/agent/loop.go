@@ -446,8 +446,13 @@ func (r *Runner) RunTurn(ctx context.Context, session *wb.Session, roots []strin
 			}
 
 			var toolOutput string
-			allowed := true
-			if r.needsApproval(tc.Name) {
+			// Plan mode is read-only by contract. Hiding the mutating tools from
+			// the schema was not enough: a hallucinated (or injected) write_file /
+			// bash call still executed, and under full-auto/turbo without any
+			// permission prompt.
+			planBlocked := session.Mode == "plan" && planModeForbids(tc.Name)
+			allowed := !planBlocked
+			if !planBlocked && r.needsApproval(tc.Name) {
 				var diffPtr *DiffSummary
 				if tc.Name == "write_file" {
 					if d, abs := PreviewWriteDiff(roots, args.Path, args.Content); abs != "" {
@@ -492,13 +497,20 @@ func (r *Runner) RunTurn(ctx context.Context, session *wb.Session, roots []strin
 			}
 
 			if !allowed {
+				preview := "Rejected by user"
+				rejectErr := errors.New("rejected")
 				toolOutput = "用户拒绝了这次工具调用。"
+				if planBlocked {
+					preview = "Blocked by plan mode"
+					rejectErr = errors.New("plan mode")
+					toolOutput = "Plan 模式不允许修改文件或执行命令，请只输出计划/建议，等用户切换 /mode default 后再动手。"
+				}
 				events <- Event{
 					Kind:       EventToolFinished,
 					ToolCallID: tc.ID,
 					ToolName:   tc.Name,
 					Title:      title,
-					Result:     ToolExecResult{Output: toolOutput, Preview: "Rejected by user", Err: errors.New("rejected")},
+					Result:     ToolExecResult{Output: toolOutput, Preview: preview, Err: rejectErr},
 				}
 			} else {
 				execRes := ExecuteTool(ctx, roots, tc.Name, args, r.currentPolicy())
@@ -546,4 +558,14 @@ func (r *Runner) RunTurn(ctx context.Context, session *wb.Session, roots []strin
 		return
 	}
 	events <- Event{Kind: EventTurnDone, Usage: lastUsage}
+}
+
+// planModeForbids reports whether a tool mutates state and therefore must be
+// refused while session.Mode == "plan".
+func planModeForbids(name string) bool {
+	switch name {
+	case "write_file", "bash", "shell":
+		return true
+	}
+	return false
 }

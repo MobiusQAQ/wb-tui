@@ -4,6 +4,10 @@ import (
 	"os"
 	"strings"
 
+	// Blank import: its init() pins the assumed terminal background before
+	// bubbletea's init() can block on the 5s OSC 11 probe. See the package
+	// comment for the full story.
+	_ "github.com/MobiusQAQ/wb-tui/internal/termfix"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/termenv"
 )

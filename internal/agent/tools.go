@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/MobiusQAQ/wb-tui/internal/wb"
@@ -109,6 +110,12 @@ type ToolArgs struct {
 	Command   string `json:"command"`
 	StartLine int    `json:"start_line"`
 	EndLine   int    `json:"end_line"`
+
+	// ParseErr is set when the model emitted arguments that are not valid JSON
+	// (truncated stream, single quotes, comments). Swallowing it used to turn
+	// `bash{"commnd":"..."}` into `bash -lc ""` and report exit 0, so the model
+	// believed a command had run.
+	ParseErr error `json:"-"`
 }
 
 func ParseToolArgs(raw string) ToolArgs {
@@ -116,7 +123,9 @@ func ParseToolArgs(raw string) ToolArgs {
 	if strings.TrimSpace(raw) == "" {
 		return a
 	}
-	_ = json.Unmarshal([]byte(raw), &a)
+	if err := json.Unmarshal([]byte(raw), &a); err != nil {
+		a.ParseErr = err
+	}
 	return a
 }
 
@@ -192,6 +201,10 @@ type ToolExecResult struct {
 }
 
 func ExecuteTool(ctx context.Context, roots []string, name string, args ToolArgs, policy ...ApprovalPolicy) ToolExecResult {
+	if args.ParseErr != nil {
+		msg := fmt.Sprintf("工具参数不是合法 JSON，无法执行 %s: %v（请重新发送完整的 arguments）", name, args.ParseErr)
+		return ToolExecResult{Output: msg, Preview: "invalid arguments", Err: args.ParseErr}
+	}
 	pol := toolPolicy(policy)
 	switch name {
 	case "read_file":
@@ -372,6 +385,12 @@ func execBash(ctx context.Context, roots []string, command string) ToolExecResul
 	if cwd != "" {
 		cmd.Dir = cwd
 	}
+	// Cancel the whole process group (not just bash) and never block forever on
+	// pipes inherited by grandchildren: `sleep 3; echo hi` or `npm run dev &`
+	// used to keep cmd.Wait() alive long past CmdTimeout, which froze the turn
+	// (Esc and the timeout were both useless).
+	configureCmd(cmd)
+	cmd.WaitDelay = 2 * time.Second
 
 	var out limitedBuf
 	cmd.Stdout = &out

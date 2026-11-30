@@ -99,3 +99,25 @@ func TestPreparePrintSessionResolvesSystemFile(t *testing.T) {
 		t.Fatalf("raw @path leaked into system prompt")
 	}
 }
+
+// `-p --tools` must stay deny-by-default even when tui-config.json says
+// full-auto: inheriting an interactive full-auto would run writes and commands
+// unattended, which the documented contract forbids.
+func TestPrintModeDoesNotInheritFullAuto(t *testing.T) {
+	cfg := wb.TUIConfig{Approval: string(agent.PolicyFullAuto)}
+	args := cliArgs{printMode: true, printTools: true}
+	if got := resolveApproval(args, cfg); got != agent.PolicyAsk {
+		t.Fatalf("print mode default approval = %v, want ask (deny-by-default)", got)
+	}
+	// An explicit flag still wins.
+	args.approvalSet = true
+	args.approval = agent.PolicyFullAuto
+	if got := resolveApproval(args, cfg); got != agent.PolicyFullAuto {
+		t.Fatalf("explicit --approval ignored: %v", got)
+	}
+	// The interactive TUI keeps honouring the stored preference.
+	tuiArgs := cliArgs{}
+	if got := resolveApproval(tuiArgs, cfg); got != agent.PolicyFullAuto {
+		t.Fatalf("TUI should honour config approval, got %v", got)
+	}
+}

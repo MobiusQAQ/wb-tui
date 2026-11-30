@@ -79,11 +79,8 @@ func (m *Model) renderPopup() string {
 	}
 	var lines []string
 	if m.popupMode == "slash" {
-		limit := 6
-		if len(m.slashItems) < limit {
-			limit = len(m.slashItems)
-		}
-		for i := 0; i < limit; i++ {
+		start, end := popupWindow(len(m.slashItems), m.popupIdx)
+		for i := start; i < end; i++ {
 			c := m.slashItems[i]
 			row := fmt.Sprintf("%-12s %s", c.Name, c.Description)
 			row = WrapText(row, w)
@@ -94,11 +91,8 @@ func (m *Model) renderPopup() string {
 			}
 		}
 	} else if m.popupMode == "file" {
-		limit := 6
-		if len(m.fileItems) < limit {
-			limit = len(m.fileItems)
-		}
-		for i := 0; i < limit; i++ {
+		start, end := popupWindow(len(m.fileItems), m.popupIdx)
+		for i := start; i < end; i++ {
 			f := WrapText(m.fileItems[i], w)
 			if i == m.popupIdx {
 				lines = append(lines, m.theme.PopupSel.Render(" "+f+" "))
@@ -108,4 +102,31 @@ func (m *Model) renderPopup() string {
 		}
 	}
 	return m.theme.PopupBox.Width(m.width - 2).Render(strings.Join(lines, "\n"))
+}
+
+// popupVisibleRows is how many suggestions fit in the popup.
+const popupVisibleRows = 6
+
+// popupWindow returns the slice of the suggestion list to render so the selected
+// row is always on screen. Without it the list was drawn from index 0 while
+// ↓/Enter could move far past it: pressing Enter then ran a command the user
+// could not see (including /quit).
+func popupWindow(total, selected int) (start, end int) {
+	if total <= popupVisibleRows {
+		return 0, total
+	}
+	if selected < 0 {
+		selected = 0
+	}
+	if selected >= total {
+		selected = total - 1
+	}
+	start = selected - popupVisibleRows + 1
+	if start < 0 {
+		start = 0
+	}
+	if start > total-popupVisibleRows {
+		start = total - popupVisibleRows
+	}
+	return start, start + popupVisibleRows
 }

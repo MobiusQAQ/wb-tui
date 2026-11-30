@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync/atomic"
 )
 
 var validSessionID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,80}$`)
@@ -166,8 +167,14 @@ func readSessionFile(file string) *Session {
 	if err := json.Unmarshal(data, &s); err != nil {
 		return nil
 	}
-	if s.ID == "" || s.Messages == nil {
+	if s.ID == "" {
 		return nil
+	}
+	if s.Messages == nil {
+		// An externally created / freshly initialised session may serialise as
+		// "messages": null. That is an empty session, not a corrupt file:
+		// treating it as corruption made `-r <id>` claim the session vanished.
+		s.Messages = []Message{}
 	}
 	s.Messages = SanitizeMessages(s.Messages)
 	return &s
@@ -232,13 +239,35 @@ func LatestSession(cwd string) *Session {
 	return nil
 }
 
+var tmpSeq atomic.Uint64
+
+// writeFileAtomic writes data through a uniquely named temp file in the target's
+// directory and renames it into place. Two goroutines saving the same session
+// (the UI and the agent loop both do) used to share one "<target>.<pid>.tmp"
+// name: each O_TRUNC'd the other's half-written file, which produced truncated
+// JSON that LoadSession then discarded silently.
+func writeFileAtomic(target string, data []byte, perm os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+		return err
+	}
+	tmp := fmt.Sprintf("%s.%d.%d.tmp", target, os.Getpid(), tmpSeq.Add(1))
+	if err := os.WriteFile(tmp, data, perm); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, perm); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, target); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
 func SaveSession(s *Session) error {
 	if s == nil {
 		return fmt.Errorf("nil session")
-	}
-	dir := SessionsDir()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
 	}
 	target, err := sessionPath(s.ID)
 	if err != nil {
@@ -249,11 +278,7 @@ func SaveSession(s *Session) error {
 		return err
 	}
 	data = append(data, '\n')
-	tmp := fmt.Sprintf("%s.%d.tmp", target, os.Getpid())
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, target)
+	return writeFileAtomic(target, data, 0o600)
 }
 
 func ReadAuthSession() *AuthSession {
@@ -277,12 +302,7 @@ func WriteAuthSession(s *AuthSession) error {
 		return err
 	}
 	data = append(data, '\n')
-	target := AuthFilePath()
-	tmp := fmt.Sprintf("%s.%d.tmp", target, os.Getpid())
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, target)
+	return writeFileAtomic(AuthFilePath(), data, 0o600)
 }
 
 func RemoveAuthSession() error {

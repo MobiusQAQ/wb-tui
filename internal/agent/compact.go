@@ -51,12 +51,13 @@ func CompactContext(ctx context.Context, session *wb.Session, customSystem strin
 	middleStart := headerEnd
 	middleEnd := len(session.Messages) - tailCount
 
-	// Ensure middle messages boundary does not break an active tool call response sequence
-	for middleEnd < len(session.Messages) && session.Messages[middleEnd].Role == "tool" {
-		middleEnd++
-	}
-	if middleEnd >= len(session.Messages) {
-		middleEnd = len(session.Messages) - 1
+	// Never split a tool-call group: moving the boundary forward used to leave the
+	// tail starting with tool results whose assistant(tool_calls) had been
+	// summarised away, and clamping to len-1 produced exactly that orphan. Pull
+	// the boundary back over the whole group instead; if nothing is left to
+	// summarise, refuse rather than writing a malformed message list.
+	for middleEnd > middleStart && session.Messages[middleEnd].Role == "tool" {
+		middleEnd--
 	}
 	if middleStart >= middleEnd {
 		return nil, errors.New("无足够历史内容可压缩")
@@ -81,6 +82,10 @@ func CompactContext(ctx context.Context, session *wb.Session, customSystem strin
 	compactedAssistant := wb.Message{
 		Role:    "assistant",
 		Content: "已完整理解上述历史上下文摘要，我将基于此背景继续协助工作。",
+	}
+
+	if headerEnd+2+len(tailMsgs) >= len(session.Messages) {
+		return nil, errors.New("压缩后消息数没有减少，跳过压缩")
 	}
 
 	var newMessages []wb.Message

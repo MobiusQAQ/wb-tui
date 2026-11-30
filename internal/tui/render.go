@@ -108,7 +108,9 @@ func (m *Model) renderTranscript() string {
 					outStyle = m.theme.Error
 				}
 				for _, ln := range strings.Split(strings.TrimRight(it.Output, "\n"), "\n") {
-					out = append(out, outStyle.Render(ln))
+					for _, wl := range strings.Split(WrapText(ln, w-2), "\n") {
+						out = append(out, outStyle.Render(wl))
+					}
 				}
 			}
 			blocks = append(blocks, strings.Join(out, "\n"))
@@ -191,13 +193,18 @@ func (m *Model) renderToolItem(it transcriptItem, w int) string {
 				lines = append(lines, m.theme.Dim.Render(fmt.Sprintf("  └ ... (+%d lines, Ctrl+O 展开)", len(it.Diff.Lines)-limit)))
 				break
 			}
-			styled := m.theme.Muted.Render(dl)
+			// Wrap first, style second: WrapText counts display columns with
+			// runewidth, which counted the ANSI escape bytes of a pre-styled line
+			// as printable and broke diff rows after a few characters.
+			style := m.theme.Muted
 			if strings.HasPrefix(dl, "+") {
-				styled = m.theme.DiffAdd.Render(dl)
+				style = m.theme.DiffAdd
 			} else if strings.HasPrefix(dl, "-") {
-				styled = m.theme.DiffDel.Render(dl)
+				style = m.theme.DiffDel
 			}
-			lines = append(lines, "  "+WrapText(styled, w-4))
+			for _, wl := range strings.Split(WrapText(dl, w-4), "\n") {
+				lines = append(lines, "  "+style.Render(wl))
+			}
 		}
 	} else if it.Output != "" && (m.verboseTools || it.Status == toolFailed) {
 		outLines := strings.Split(strings.TrimSpace(it.Output), "\n")

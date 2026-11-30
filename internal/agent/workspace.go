@@ -125,6 +125,12 @@ func PathWithinRoots(roots []string, target string) string {
 	if real, err := filepath.EvalSymlinks(resolved); err == nil {
 		resolved = filepath.Clean(real)
 	} else {
+		// A dangling symlink cannot be resolved, but the kernel still follows it
+		// on open/write: `ln -s /outside/secret ws/pwn` plus write_file("pwn")
+		// used to look inside the workspace while creating the file outside it.
+		if fi, lerr := os.Lstat(resolved); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return ""
+		}
 		parent := filepath.Dir(resolved)
 		if realParent, err := filepath.EvalSymlinks(parent); err == nil {
 			resolved = filepath.Clean(filepath.Join(realParent, filepath.Base(resolved)))

@@ -34,6 +34,12 @@ func (m *Model) handleAgentEvent(ev agent.Event) {
 			Status:   toolRunning,
 		})
 	case agent.EventToolPermission:
+		// The permission bar must be visible and explicitly answered: a panel
+		// left open on top of it hid the request while Enter still granted it.
+		if m.modal != modalNone {
+			m.closeModal()
+			m.statusToast = "工具需要确认，已关闭面板"
+		}
 		m.pendingPerm = ev.Permission
 		for i := len(m.items) - 1; i >= 0; i-- {
 			if m.items[i].Kind == itemTool && m.items[i].ToolID == ev.ToolCallID {
@@ -71,10 +77,12 @@ func (m *Model) handleAgentEvent(ev agent.Event) {
 	case agent.EventTurnCancelled:
 		m.busy = false
 		m.pendingPerm = nil
+		m.sealRunningTools(toolFailed, "已取消")
 		m.addNotice("已取消当前轮次", false)
 	case agent.EventTurnError:
 		m.busy = false
 		m.pendingPerm = nil
+		m.sealRunningTools(toolFailed, "已中断")
 		m.addNotice(fmt.Sprintf("请求出错: %v", ev.Err), true)
 	}
 	m.refreshViewport()
@@ -92,6 +100,20 @@ func (m *Model) appendAssistantDelta(textDelta, reasonDelta string) {
 		Text:      textDelta,
 		Reasoning: reasonDelta,
 	})
+}
+
+// sealRunningTools finalises tool cards that never received EventToolFinished
+// because the turn was cancelled or failed: without it the spinner kept turning
+// forever on a turn that was over.
+func (m *Model) sealRunningTools(status toolStatus, note string) {
+	for i := range m.items {
+		if m.items[i].Kind == itemTool && m.items[i].Status == toolRunning {
+			m.items[i].Status = status
+			if note != "" {
+				m.items[i].Preview = note
+			}
+		}
+	}
 }
 
 func (m *Model) addNotice(text string, isErr bool) {
@@ -170,6 +192,15 @@ func (m *Model) submitComposer() tea.Cmd {
 			return nil
 		}
 		return m.insertQueued()
+	}
+
+	// Check credentials before clearing the composer: the old order reset the
+	// input first, so an unauthenticated Enter wiped the whole prompt (and the
+	// ↑ history never saw it either) and the only feedback was a notice.
+	if !strings.HasPrefix(raw, "/") && !strings.HasPrefix(raw, "!") &&
+		!wb.HasAuth() && !wb.HasWBIPC() {
+		m.addNotice("尚未登录 WorkBuddy：请先 /login（输入已保留）", true)
+		return nil
 	}
 
 	m.composer.Reset()
@@ -280,23 +311,28 @@ func (m *Model) runShellCommand(command string) tea.Cmd {
 	roots := append([]string(nil), m.roots...)
 	return func() tea.Msg {
 		out, err := agent.RunShellCommand(roots, command)
-		return shellFinishedMsg{command: command, output: out, err: err}
+		return shellFinishedMsg{seq: id, command: command, output: out, err: err}
 	}
 }
 
-// handleShellFinished fills the most recent running shell item with the result.
+// handleShellFinished fills the shell item that produced this result. Matching
+// on the command text instead of the sequence number mixed up the output of two
+// identical commands running concurrently (or the same command twice in a row).
 func (m *Model) handleShellFinished(msg shellFinishedMsg) {
-	for i := len(m.items) - 1; i >= 0; i-- {
-		it := &m.items[i]
-		if it.Kind == itemShell && it.Text == msg.command && it.Status == toolRunning {
-			it.Output = msg.output
-			if msg.err != nil {
-				it.Status = toolFailed
-			} else {
-				it.Status = toolDone
-			}
-			break
-		}
+	idx, ok := m.shellItems[msg.seq]
+	if !ok || idx < 0 || idx >= len(m.items) {
+		return
+	}
+	delete(m.shellItems, msg.seq)
+	it := &m.items[idx]
+	if it.Kind != itemShell {
+		return
+	}
+	it.Output = msg.output
+	if msg.err != nil {
+		it.Status = toolFailed
+	} else {
+		it.Status = toolDone
 	}
 	m.refreshViewport()
 }
@@ -375,7 +411,8 @@ func (m *Model) runSlashCommand(input string) tea.Cmd {
 		return nil
 	case "/new":
 		if m.busy {
-			m.cancelTurn()
+			m.addNotice("当前有任务正在执行：先按 Esc 取消并等它停下，再 /new", true)
+			return nil
 		}
 		m.session = &wb.Session{
 			ID:        wb.CreateSessionID(),
@@ -481,6 +518,8 @@ func (m *Model) runSlashCommand(input string) tea.Cmd {
 			return nil
 		}
 		m.busy = true
+		m.turnStartedAt = time.Now()
+		m.turnRound = 0
 		m.addNotice("正在压缩历史上下文...", false)
 		return m.runCompactCmd()
 	case "/model", "/m":
@@ -564,6 +603,10 @@ func (m *Model) runSlashCommand(input string) tea.Cmd {
 		}
 		return nil
 	case "/sessions", "/resume", "/r":
+		if m.busy {
+			m.addNotice("当前有任务正在执行：先按 Esc 取消再切换会话", true)
+			return nil
+		}
 		if arg != "" {
 			s, err := wb.LoadSession(arg)
 			if err != nil {
@@ -605,8 +648,10 @@ func (m *Model) runSlashCommand(input string) tea.Cmd {
 		m.modalIdx = 0
 		return nil
 	case "/logout":
-		had, _ := wb.Logout(context.Background())
-		if !had {
+		had, _, removalErr := wb.Logout(context.Background())
+		if removalErr != nil {
+			m.addNotice("退出登录失败: "+removalErr.Error(), true)
+		} else if !had {
 			m.addNotice("当前未登录 CLI 会话", false)
 		} else {
 			m.addNotice("已退出登录并清除本地 CLI 凭据", false)

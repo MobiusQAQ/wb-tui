@@ -79,7 +79,20 @@ func preparePrintSession(args cliArgs) (*wb.Session, []string, string, error) {
 		if modelID == "" {
 			modelID = wb.DefaultModel
 		}
-		effort, _ := wb.ResolveEffort(modelID, args.effort)
+		requested := strings.ToLower(strings.TrimSpace(args.effort))
+		if requested != "" {
+			if parsed, ok := wb.ParseEffort(requested); !ok {
+				return nil, nil, "", fmt.Errorf("思考等级只能是 minimal、low、medium、high、xhigh、max 或 off")
+			} else {
+				requested = parsed
+			}
+		}
+		// Dropping the reason used to make `--effort High` (or a level the model
+		// does not support) vanish without a word.
+		effort, reason := wb.ResolveEffort(modelID, requested)
+		if reason != "" {
+			return nil, nil, "", fmt.Errorf("%s", reason)
+		}
 		session = &wb.Session{
 			ID:        wb.CreateSessionID(),
 			Cwd:       wsInfo.Root,
@@ -97,8 +110,14 @@ func preparePrintSession(args cliArgs) (*wb.Session, []string, string, error) {
 			}
 		}
 		if args.effort != "" {
-			if e, ok := wb.ParseEffort(args.effort); ok {
-				session.Effort = e
+			parsed, ok := wb.ParseEffort(args.effort)
+			if !ok {
+				return nil, nil, "", fmt.Errorf("思考等级只能是 minimal、low、medium、high、xhigh、max 或 off")
+			}
+			if resolved, reason := wb.ResolveEffort(session.Model, parsed); reason != "" {
+				return nil, nil, "", fmt.Errorf("%s", reason)
+			} else {
+				session.Effort = resolved
 			}
 		}
 	}
@@ -115,9 +134,10 @@ func preparePrintSession(args cliArgs) (*wb.Session, []string, string, error) {
 		customSystem = resolved
 	}
 
-	// The system prompt always comes first; EnsureWorkspaceSystemPrompt also
-	// appends the user's custom/plugin prompt (ExtraSystemPrompt).
-	session.Messages = append([]wb.Message{{Role: "system", Content: ""}}, session.Messages...)
+	// EnsureWorkspaceSystemPrompt puts the system prompt first (and prepends one
+	// when the session has none). Prepending an extra empty system message here
+	// used to leave the previous run's stale prompt squashed into Messages[1] on
+	// every `-p -r`, so resumed sessions accumulated one per resume.
 	agent.EnsureWorkspaceSystemPrompt(session, roots, customSystem)
 	return session, roots, cwd, nil
 }
@@ -189,6 +209,12 @@ func runPrint(args cliArgs, positional string) int {
 		}
 	} else {
 		runner := agent.NewRunner(args.approval)
+		// RunTurn rebuilds the system prompt from runner.CustomSystem, so the
+		// `-s/--system` value resolved in preparePrintSession has to be handed
+		// over again; otherwise `-p --tools -s @sys.md` silently dropped it.
+		if resolved, err := agent.ResolveSystemArg(args.systemPrompt); err == nil {
+			runner.CustomSystem = resolved
+		}
 		events := make(chan agent.Event, 256)
 		go runner.RunTurn(ctx, session, roots, events)
 		for ev := range events {

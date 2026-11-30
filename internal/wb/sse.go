@@ -33,17 +33,23 @@ type sseUsage struct {
 	} `json:"completion_tokens_details"`
 }
 
+type sseError struct {
+	Message string `json:"message"`
+	Msg     string `json:"msg"`
+}
+
 type sseChunk struct {
-	Error *struct {
-		Message string `json:"message"`
-		Msg     string `json:"msg"`
-	} `json:"error"`
+	Error   *sseError `json:"error"`
 	Choices []struct {
 		Delta   *sseMessage `json:"delta"`
 		Message *sseMessage `json:"message"`
 	} `json:"choices"`
 	Usage *sseUsage `json:"usage"`
 }
+
+// rawCap bounds the non-SSE copy of the stream kept for diagnostics and for the
+// "gateway answered 200 with a plain JSON body" fallback in Finish.
+const rawCap = 1 << 20
 
 type SSEAccumulator struct {
 	onDelta     func(string)
@@ -53,6 +59,11 @@ type SSEAccumulator struct {
 	raw         strings.Builder
 	toolCalls   map[int]*ParsedToolCall
 	toolOrder   []int
+	// toolIDIndex maps a tool_call id to its slot, so fragments that omit
+	// "index" still land in the right entry instead of all collapsing into 0.
+	toolIDIndex map[string]int
+	lastToolIdx int
+	sawData     bool
 	usage       *UsageInfo
 }
 
@@ -61,6 +72,8 @@ func NewSSEAccumulator(onDelta, onReasoning func(string)) *SSEAccumulator {
 		onDelta:     onDelta,
 		onReasoning: onReasoning,
 		toolCalls:   make(map[int]*ParsedToolCall),
+		toolIDIndex: make(map[string]int),
+		lastToolIdx: -1,
 	}
 }
 
@@ -72,6 +85,43 @@ func (a *SSEAccumulator) ensureToolCall(idx int) *ParsedToolCall {
 	a.toolCalls[idx] = tc
 	a.toolOrder = append(a.toolOrder, idx)
 	return tc
+}
+
+func (a *SSEAccumulator) nextToolIndex() int {
+	next := 0
+	for idx := range a.toolCalls {
+		if idx >= next {
+			next = idx + 1
+		}
+	}
+	return next
+}
+
+// toolIndex decides which slot a tool_call fragment belongs to.
+//
+// OpenAI-compatible servers always send "index", but several gateways (and some
+// proxy layers) omit it. The previous code fell back to slot 0 for every
+// fragment, which merged parallel calls into one entry: ids overwrote each
+// other, names concatenated into "list_dirread_file" and arguments became
+// invalid JSON. Resolution order: explicit index, then a slot already bound to
+// the call id, then a fresh slot for a new id, then the slot of the fragment
+// currently being streamed.
+func (a *SSEAccumulator) toolIndex(tc sseDeltaToolCall, fallback int) int {
+	if tc.Index != nil {
+		return *tc.Index
+	}
+	if tc.ID != "" {
+		if idx, ok := a.toolIDIndex[tc.ID]; ok {
+			return idx
+		}
+		idx := a.nextToolIndex()
+		a.toolIDIndex[tc.ID] = idx
+		return idx
+	}
+	if a.lastToolIdx >= 0 {
+		return a.lastToolIdx
+	}
+	return fallback
 }
 
 func (a *SSEAccumulator) absorbMessage(msg *sseMessage) {
@@ -95,12 +145,7 @@ func (a *SSEAccumulator) absorbMessage(msg *sseMessage) {
 		}
 	}
 	for i, tc := range msg.ToolCalls {
-		idx := len(a.toolOrder)
-		if tc.Index != nil {
-			idx = *tc.Index
-		} else if i == 0 && len(a.toolOrder) == 0 {
-			idx = 0
-		}
+		idx := a.toolIndex(tc, i)
 		entry := a.ensureToolCall(idx)
 		if tc.ID != "" {
 			entry.ID = tc.ID
@@ -109,16 +154,45 @@ func (a *SSEAccumulator) absorbMessage(msg *sseMessage) {
 		}
 		entry.Name = tc.Function.Name
 		entry.Arguments = tc.Function.Arguments
+		a.lastToolIdx = idx
 	}
 }
 
+// sseErrorMessage pulls the most useful text out of an error envelope.
+func sseErrorMessage(e *sseError, fallback string) string {
+	if e == nil {
+		return fallback
+	}
+	if e.Message != "" {
+		return e.Message
+	}
+	if e.Msg != "" {
+		return e.Msg
+	}
+	return fallback
+}
+
+func snippet(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) > 300 {
+		return s[:300] + "…"
+	}
+	return s
+}
+
 func (a *SSEAccumulator) PushLine(line string) error {
-	a.raw.WriteString(line)
-	a.raw.WriteByte('\n')
 	trimmed := strings.TrimSpace(line)
 	if !strings.HasPrefix(trimmed, "data:") {
+		// Only non-SSE lines are kept: they are what the plain-JSON fallback in
+		// Finish() needs. Copying every data: line too would double the memory
+		// footprint of long answers for no benefit.
+		if a.raw.Len() < rawCap {
+			a.raw.WriteString(line)
+			a.raw.WriteByte('\n')
+		}
 		return nil
 	}
+	a.sawData = true
 	dataStr := strings.TrimSpace(trimmed[5:])
 	if dataStr == "" || dataStr == "[DONE]" {
 		return nil
@@ -128,14 +202,7 @@ func (a *SSEAccumulator) PushLine(line string) error {
 		return nil
 	}
 	if parsed.Error != nil {
-		msg := parsed.Error.Message
-		if msg == "" {
-			msg = parsed.Error.Msg
-		}
-		if msg == "" {
-			msg = dataStr
-		}
-		return fmt.Errorf("%s", msg)
+		return fmt.Errorf("%s", sseErrorMessage(parsed.Error, dataStr))
 	}
 	if parsed.Usage != nil {
 		u := &UsageInfo{
@@ -173,11 +240,8 @@ func (a *SSEAccumulator) PushLine(line string) error {
 				a.onReasoning(thought)
 			}
 		}
-		for _, tc := range delta.ToolCalls {
-			idx := 0
-			if tc.Index != nil {
-				idx = *tc.Index
-			}
+		for i, tc := range delta.ToolCalls {
+			idx := a.toolIndex(tc, i)
 			entry := a.ensureToolCall(idx)
 			if tc.ID != "" {
 				entry.ID = tc.ID
@@ -188,6 +252,7 @@ func (a *SSEAccumulator) PushLine(line string) error {
 			if tc.Function.Arguments != "" {
 				entry.Arguments += tc.Function.Arguments
 			}
+			a.lastToolIdx = idx
 		}
 	} else if choice.Message != nil {
 		a.absorbMessage(choice.Message)
@@ -195,14 +260,33 @@ func (a *SSEAccumulator) PushLine(line string) error {
 	return nil
 }
 
-func (a *SSEAccumulator) Finish() *CompletionResult {
-	if a.text.Len() == 0 && len(a.toolCalls) == 0 {
+// Finish seals the accumulator. It returns an error when the server answered
+// with something that cannot be a completion: an error envelope carried inside a
+// 200 response, or a non-SSE body (an HTML gateway page, truncated JSON, ...).
+// Reporting those as an empty completion made the caller show "the model said
+// nothing" instead of the real reason.
+func (a *SSEAccumulator) Finish() (*CompletionResult, error) {
+	if a.text.Len() == 0 && len(a.toolCalls) == 0 && !a.sawData {
 		body := strings.TrimSpace(a.raw.String())
-		if strings.HasPrefix(body, "{") {
+		switch {
+		case body == "":
+			// Bare stream with no payload at all: keep the empty completion.
+		case strings.HasPrefix(body, "{"):
 			var parsed sseChunk
-			if json.Unmarshal([]byte(body), &parsed) == nil && len(parsed.Choices) > 0 && parsed.Choices[0].Message != nil {
+			if err := json.Unmarshal([]byte(body), &parsed); err != nil {
+				return nil, fmt.Errorf("服务端返回了无法解析的响应: %s", snippet(body))
+			}
+			if parsed.Error != nil {
+				return nil, fmt.Errorf("%s", sseErrorMessage(parsed.Error, snippet(body)))
+			}
+			if len(parsed.Choices) == 0 {
+				return nil, fmt.Errorf("服务端返回了错误响应: %s", snippet(body))
+			}
+			if parsed.Choices[0].Message != nil {
 				a.absorbMessage(parsed.Choices[0].Message)
 			}
+		default:
+			return nil, fmt.Errorf("服务端返回了非 SSE 响应: %s", snippet(body))
 		}
 	}
 	var calls []ParsedToolCall
@@ -226,7 +310,7 @@ func (a *SSEAccumulator) Finish() *CompletionResult {
 		Reasoning: a.reasoning.String(),
 		ToolCalls: calls,
 		Usage:     a.usage,
-	}
+	}, nil
 }
 
 func ParseSSECompletion(raw string) (*CompletionResult, error) {
@@ -236,7 +320,7 @@ func ParseSSECompletion(raw string) (*CompletionResult, error) {
 			return nil, err
 		}
 	}
-	return acc.Finish(), nil
+	return acc.Finish()
 }
 
 func ReadSSEResponse(r io.Reader, onDelta, onReasoning func(string)) (*CompletionResult, error) {
@@ -257,5 +341,5 @@ func ReadSSEResponse(r io.Reader, onDelta, onReasoning func(string)) (*Completio
 			return nil, err
 		}
 	}
-	return acc.Finish(), nil
+	return acc.Finish()
 }

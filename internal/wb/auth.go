@@ -339,11 +339,11 @@ type LoginChallenge struct {
 
 func noAuthHeaders(endpoint string) map[string]string {
 	return map[string]string{
-		"Content-Type":       "application/json",
-		"X-Domain":           buildDomainHeader(endpoint, nil),
-		"X-No-Authorization": "true",
-		"X-No-User-Id":       "true",
-		"X-No-Enterprise-Id": "true",
+		"Content-Type":         "application/json",
+		"X-Domain":             buildDomainHeader(endpoint, nil),
+		"X-No-Authorization":   "true",
+		"X-No-User-Id":         "true",
+		"X-No-Enterprise-Id":   "true",
 		"X-No-Department-Info": "true",
 	}
 }
@@ -546,10 +546,13 @@ func LoginWithAPIKey(key string) (*AuthSession, error) {
 	return session, nil
 }
 
-func Logout(ctx context.Context) (hadSession bool, serverRevoked bool) {
+// Logout revokes the server-side session when possible and removes the local
+// credentials. removalErr reports a failure to delete auth.json: reporting
+// "已退出登录" while the token is still on disk leaves the next launch logged in.
+func Logout(ctx context.Context) (hadSession bool, serverRevoked bool, removalErr error) {
 	session := ReadAuthSession()
 	if session == nil {
-		return false, false
+		return false, false, nil
 	}
 	endpoint := session.Endpoint
 	if endpoint == "" {
@@ -565,8 +568,10 @@ func Logout(ctx context.Context) (hadSession bool, serverRevoked bool) {
 			serverRevoked = true
 		}
 	}
-	_ = RemoveAuthSession()
-	return true, serverRevoked
+	if err := RemoveAuthSession(); err != nil {
+		return true, serverRevoked, fmt.Errorf("删除本地凭据失败: %w", err)
+	}
+	return true, serverRevoked, nil
 }
 
 var (

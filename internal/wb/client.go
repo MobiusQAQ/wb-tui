@@ -321,6 +321,17 @@ func mockComplete(ctx context.Context, opts ChatOptions) (*CompletionResult, err
 			}},
 		}, nil
 	}
+	// Test hook: a prompt containing WRITE makes the mock request a mutating
+	// tool, which lets the plan-mode guard be exercised end to end.
+	if !hasToolResult && strings.Contains(userText, "WRITE") {
+		return &CompletionResult{
+			ToolCalls: []ParsedToolCall{{
+				ID:        "call_mock_write",
+				Name:      "write_file",
+				Arguments: `{"path":"mock-write.txt","content":"MOCK"}`,
+			}},
+		}, nil
+	}
 	if strings.Contains(userText, "SLOW") {
 		select {
 		case <-time.After(30 * time.Second):
@@ -426,7 +437,7 @@ func completeDirect(ctx context.Context, session *AuthSession, bodies []map[stri
 				return nil, false, ctx.Err()
 			}
 			if errors.Is(err, context.DeadlineExceeded) || reqCtx.Err() == context.DeadlineExceeded {
-				return nil, false, fmt.Errorf("请求超时 (%ds)", int(timeout.Seconds()))
+				return nil, false, timeoutError(timeout, "连接")
 			}
 			return nil, false, err
 		}
@@ -461,6 +472,13 @@ func completeDirect(ctx context.Context, session *AuthSession, bodies []map[stri
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, streamedAny, ctx.Err()
+			}
+			// The response headers arrived, but the body stalled past this
+			// attempt's budget. Report it as a timeout instead of leaking
+			// "context deadline exceeded", and do not retry: DefaultMaxRetries
+			// attempts of a 180s budget would keep the user waiting ~9 minutes.
+			if errors.Is(reqCtx.Err(), context.DeadlineExceeded) {
+				return nil, streamedAny, timeoutError(timeout, "模型响应")
 			}
 			return nil, streamedAny, err
 		}

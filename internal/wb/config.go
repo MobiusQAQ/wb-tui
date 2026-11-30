@@ -2,7 +2,6 @@ package wb
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 )
@@ -51,10 +50,5 @@ func SaveTUIConfig(cfg TUIConfig) error {
 		return err
 	}
 	data = append(data, '\n')
-	target := ConfigFilePath()
-	tmp := fmt.Sprintf("%s.%d.tmp", target, os.Getpid())
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, target)
+	return writeFileAtomic(ConfigFilePath(), data, 0o600)
 }

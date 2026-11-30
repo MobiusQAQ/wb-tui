@@ -13,6 +13,12 @@ import (
 	"github.com/MobiusQAQ/wb-tui/internal/wb"
 	tea "github.com/charmbracelet/bubbletea"
 	"golang.org/x/term"
+
+	// Pin the assumed terminal background at init time so bubbletea's own
+	// init() cannot block on the 5s OSC 11 probe in terminals that ignore it
+	// (Windows ConPTY, mosh, bare ptys). Kept as a direct import of main so the
+	// guarantee survives any refactor inside internal/tui.
+	_ "github.com/MobiusQAQ/wb-tui/internal/termfix"
 )
 
 type cliArgs struct {
@@ -175,6 +181,36 @@ func parseCLI(raw []string) cliArgs {
 		}
 	}
 	return out
+}
+
+// resolveApproval picks the effective approval policy. `-p` must stay
+// deny-by-default for tools even when tui-config.json says full-auto: the
+// documented contract is that writes/commands need an explicit --approval, and
+// silently inheriting an interactive "full-auto" would run them unattended.
+func resolveApproval(args cliArgs, cfg wb.TUIConfig) agent.ApprovalPolicy {
+	if args.approvalSet {
+		return args.approval
+	}
+	if args.printMode {
+		return agent.PolicyAsk
+	}
+	if cfg.Approval != "" {
+		if p := agent.ApprovalPolicy(cfg.Approval); validApproval(p) {
+			return p
+		}
+	}
+	return agent.PolicyAsk
+}
+
+// validApproval reports whether p is one of the five documented policies.
+// Unknown values silently degraded to "ask" while the UI still displayed the
+// typo, so `--approval turboo` looked like turbo but prompted on every write.
+func validApproval(p agent.ApprovalPolicy) bool {
+	switch p {
+	case agent.PolicyAsk, agent.PolicyAutoEdit, agent.PolicyFullAuto, agent.PolicyTurbo, agent.PolicyStrict:
+		return true
+	}
+	return false
 }
 
 func printHelp() {
@@ -412,7 +448,11 @@ func main() {
 	case "login":
 		os.Exit(runLoginCLI(args))
 	case "logout":
-		had, _ := wb.Logout(context.Background())
+		had, _, removalErr := wb.Logout(context.Background())
+		if removalErr != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v（请手动删除 %s）\n", removalErr, wb.AuthFilePath())
+			os.Exit(1)
+		}
 		if !had {
 			fmt.Println("当前未登录 CLI 会话。")
 		} else {
@@ -461,6 +501,37 @@ func main() {
 	}
 
 	cfg := wb.LoadTUIConfig()
+
+	// Validate once, before either mode runs, so `-p` and the TUI reject the same
+	// inputs (print mode used to ignore an invalid --effort and a typo'd
+	// --approval instead of failing).
+	if args.approvalSet && !validApproval(args.approval) {
+		fmt.Fprintln(os.Stderr, "Error: 审批策略只能是 ask、auto-edit、full-auto、turbo 或 strict")
+		os.Exit(1)
+	}
+	if cfg.Approval != "" && !validApproval(agent.ApprovalPolicy(cfg.Approval)) {
+		fmt.Fprintf(os.Stderr, "警告: tui-config.json 里的 approval=%q 无效，已忽略\n", cfg.Approval)
+		cfg.Approval = ""
+	}
+	if args.effort != "" {
+		if _, ok := wb.ParseEffort(args.effort); !ok {
+			fmt.Fprintln(os.Stderr, "Error: 思考等级只能是 minimal、low、medium、high、xhigh、max 或 off")
+			os.Exit(1)
+		}
+	}
+	// Non-interactive mode should honour the same persisted defaults as the TUI.
+	if args.model == "" {
+		args.model = cfg.Model
+	}
+	if args.effort == "" {
+		args.effort = cfg.Effort
+	}
+	args.approval = resolveApproval(args, cfg)
+	args.approvalSet = true
+	if !args.modeSet && cfg.Mode != "" {
+		args.mode = cfg.Mode
+	}
+
 	// Runtime limits (tool timeout, output caps, tool rounds, context window)
 	// come from tui-config.json, with WB_* environment variables taking priority.
 	agent.ApplyLimits(cfg)
@@ -489,10 +560,7 @@ func main() {
 	} else {
 		effort = cfg.Effort
 	}
-	approval := args.approval
-	if !args.approvalSet && cfg.Approval != "" {
-		approval = agent.ApprovalPolicy(cfg.Approval)
-	}
+	approval := args.approval // already resolved by resolveApproval()
 	mode := args.mode
 	if !args.modeSet && cfg.Mode != "" {
 		mode = cfg.Mode

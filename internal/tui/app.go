@@ -69,6 +69,7 @@ type agentEventMsg struct {
 type agentClosedMsg struct{}
 
 type shellFinishedMsg struct {
+	seq     int
 	command string
 	output  string
 	err     error
@@ -458,6 +459,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case agentClosedMsg:
 		m.busy = false
 		m.pendingPerm = nil
+		m.sealRunningTools(toolFailed, "已中断")
 		m.turnEvents = nil
 		m.turnCancel = nil
 		m.resizeComponents()
@@ -465,6 +467,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case compactFinishedMsg:
 		m.busy = false
+		m.pendingPerm = nil
+		m.sealRunningTools(toolFailed, "已压缩上下文")
 		if msg.err != nil {
 			m.addNotice("压缩上下文失败: "+msg.err.Error(), true)
 		} else if msg.res != nil {
@@ -478,6 +482,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				formatTokenCount(msg.res.OldTokens), formatTokenCount(msg.res.NewTokens)), false)
 		}
 		m.refreshViewport()
+		// Compaction also ends a "busy" period; without flushing, messages queued
+		// during it sat until some unrelated later turn finished.
+		if cmd := m.maybeFlushQueued(); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 
 	case tea.MouseMsg:
 		if m.modal == modalNone && m.mouseEnabled {
