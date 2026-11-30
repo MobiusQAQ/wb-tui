@@ -530,8 +530,8 @@ func (m *Model) runSlashCommand(input string) tea.Cmd {
 		return nil
 	case "/budget":
 		if arg == "" {
-			m.addNotice(fmt.Sprintf("预算 %s/请求 · 窗口 %s · 压缩阈值 轮前 %s / 轮中 %s；用法 /budget 16000、/budget off",
-				formatTokenCount(agent.ContextBudgetTokens), formatTokenCount(agent.ModelWindowTokens),
+			m.addNotice(fmt.Sprintf("预算 %s/请求 · 条数上限 %d · 模型窗口 %s · 压缩阈值 轮前 %s / 轮中 %s；用法 /budget 16000、/budget off",
+				formatTokenCount(agent.ContextBudgetTokens), agent.EffectiveMsgWindow(), formatTokenCount(agent.ModelWindowTokens),
 				formatTokenCount(agent.CompactThresholdPre()), formatTokenCount(agent.CompactThresholdMid())), false)
 			return nil
 		}

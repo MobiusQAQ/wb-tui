@@ -102,6 +102,9 @@ func TestInvalidValuesIgnored(t *testing.T) {
 func TestContextWindowAffectsTrimming(t *testing.T) {
 	resetForTest(t)
 	ResetLimits()
+	// Legacy count-only mode: with a token budget active the count is only a
+	// safety net (see TestBudgetModeRaisesMessageWindow).
+	ContextBudgetTokens = 0
 	ContextWindowMsgs = 3
 	msgs := []wb.Message{{Role: "system", Content: "sys"}}
 	for i := 0; i < 10; i++ {

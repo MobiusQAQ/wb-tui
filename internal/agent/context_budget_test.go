@@ -244,3 +244,44 @@ func TestCompactThresholdRespectsCap(t *testing.T) {
 		t.Fatalf("cap = %d, want 90000", got)
 	}
 }
+
+func TestBudgetModeRaisesMessageWindow(t *testing.T) {
+	resetForTest(t)
+	ResetLimits()
+
+	// 200 short exchanges: 400 non-system messages.
+	var msgs []wb.Message
+	for i := 0; i < 200; i++ {
+		msgs = append(msgs,
+			wb.Message{Role: "user", Content: "u"},
+			wb.Message{Role: "assistant", Content: "a"},
+		)
+	}
+
+	// Budget off: legacy 80-message window.
+	ContextBudgetTokens = 0
+	ContextWindowMsgs = 80
+	if got := len(windowMessages(msgs)); got != 80 {
+		t.Fatalf("budget off kept %d messages, want 80 (legacy window)", got)
+	}
+
+	// Budget on: the count floor is 150, so the budget becomes the binding gate.
+	ContextBudgetTokens = 24000
+	if got := len(windowMessages(msgs)); got != 150 {
+		t.Fatalf("budget mode kept %d messages, want 150 (budgeted floor)", got)
+	}
+
+	// An explicit larger window still wins.
+	ContextWindowMsgs = 400
+	if got := len(windowMessages(msgs)); got != 400 {
+		t.Fatalf("explicit window kept %d, want 400", got)
+	}
+	ContextWindowMsgs = 80
+
+	// And the budget still trims the raised window down to its own size.
+	big := buildLongSession(30) // 8k tool results
+	out := windowMessages(big)
+	if got := wb.EstimateMessagesTokens(out); got > ContextBudgetTokens {
+		t.Fatalf("budget not enforced after raising the window: %d > %d", got, ContextBudgetTokens)
+	}
+}

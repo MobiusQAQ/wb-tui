@@ -52,6 +52,18 @@ All notable changes to this project are documented here. The format follows
 - Compaction no longer produces an orphan `tool` message (and skips writing when
   it would not reduce the history).
 
+## [1.8.7] - 2026-12-01
+
+### Changed
+
+- **预算模式下条数窗口放宽到 150 条**：之前 `contextWindowMsgs` 默认 80，会先于预算
+  生效，导致把 `/budget` 从 24k 调到 96k/160k 后请求内容完全不变（实测一条 154 条的
+  会话在 24k/96k/160k 下都只发 81 条、62.8k token）。现在预算 > 0 时条数上限取
+  `max(contextWindowMsgs, 150)`，预算成为真正的闸门；显式设更大的
+  `contextWindowMsgs` 仍然优先，预算关闭时仍按 80 条走。
+  新增配置 `contextWindowMsgsBudgeted` / 环境变量 `WB_CONTEXT_WINDOW_MSGS_BUDGETED`。
+- `/budget` 提示现在同时显示生效的条数上限，便于核对。
+
 ## [1.8.6] - 2026-12-01
 
 ### Changed

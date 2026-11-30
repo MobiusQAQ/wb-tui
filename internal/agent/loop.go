@@ -18,6 +18,10 @@ var (
 	MaxToolRounds     = DefaultMaxToolRounds
 	ContextWindowMsgs = DefaultContextWindowMsgs
 
+	// ContextWindowMsgsBudgeted is the message-count floor used when a token
+	// budget is active (the budget, not the count, should be the real limit).
+	ContextWindowMsgsBudgeted = DefaultContextWindowMsgsBudgeted
+
 	// ContextBudgetTokens caps how many tokens one model request may carry.
 	// Counting messages alone is not enough: two 8k-rune tool results blow past
 	// any sane window while still being "80 messages". See windowMessages.
@@ -273,7 +277,9 @@ func windowMessages(msgs []wb.Message) []wb.Message {
 			rest = append(rest, m)
 		}
 	}
-	if n := ContextWindowMsgs; n > 0 && len(rest) > n {
+	// Two gates, and the token budget is meant to be the binding one: when it is
+	// active, the message count only acts as a safety net.
+	if n := effectiveMsgWindow(); n > 0 && len(rest) > n {
 		rest = rest[len(rest)-n:]
 	}
 	rest = trimLeadingToolMessages(rest)
@@ -282,6 +288,18 @@ func windowMessages(msgs []wb.Message) []wb.Message {
 	out = append(out, systems...)
 	out = append(out, rest...)
 	return out
+}
+
+// EffectiveMsgWindow exposes the message-count cap for display.
+func EffectiveMsgWindow() int { return effectiveMsgWindow() }
+
+// effectiveMsgWindow returns the message-count cap for this request.
+func effectiveMsgWindow() int {
+	n := ContextWindowMsgs
+	if ContextBudgetTokens > 0 && ContextWindowMsgsBudgeted > n {
+		n = ContextWindowMsgsBudgeted
+	}
+	return n
 }
 
 func trimLeadingToolMessages(rest []wb.Message) []wb.Message {

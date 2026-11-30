@@ -20,6 +20,11 @@ const (
 	DefaultMaxCmdOutputBytes  = 20000
 	DefaultMaxToolRounds      = 500
 	DefaultContextWindowMsgs  = 80
+	// With a token budget in place the message count is only a safety net: an
+	// 80-message window used to bind before the budget did, so raising /budget had
+	// no visible effect on long sessions. 150 messages is the new floor in budget
+	// mode; an explicit ContextWindowMsgs above it still wins.
+	DefaultContextWindowMsgsBudgeted = 150
 
 	// A single request should stay well inside any model window. 24k tokens
 	// holds a long tail of conversation plus elided tool output, and keeps
@@ -46,17 +51,18 @@ const (
 // Environment variable names. Prefixed with WB_ to match wb.ChatTimeout setttings
 // (WB_CLI_TIMEOUT_MS / WORKBUDDY_TIMEOUT_MS).
 const (
-	EnvCmdTimeoutMs       = "WB_CMD_TIMEOUT_MS"
-	EnvMaxToolOutputRunes = "WB_MAX_TOOL_OUTPUT_RUNES"
-	EnvMaxCmdOutputBytes  = "WB_MAX_CMD_OUTPUT_BYTES"
-	EnvMaxToolRounds      = "WB_MAX_TOOL_ROUNDS"
-	EnvContextWindowMsgs  = "WB_CONTEXT_WINDOW_MSGS"
-	EnvContextBudget      = "WB_CONTEXT_BUDGET_TOKENS"
-	EnvAutoCompactTokens  = "WB_AUTO_COMPACT_TOKENS"
-	EnvCompactRatioPre    = "WB_COMPACT_RATIO_PRE"
-	EnvCompactRatioMid    = "WB_COMPACT_RATIO_MID"
-	EnvCompactTokenCap    = "WB_COMPACT_TOKEN_CAP"
-	EnvModelWindowTokens  = "WB_MODEL_WINDOW_TOKENS"
+	EnvCmdTimeoutMs              = "WB_CMD_TIMEOUT_MS"
+	EnvMaxToolOutputRunes        = "WB_MAX_TOOL_OUTPUT_RUNES"
+	EnvMaxCmdOutputBytes         = "WB_MAX_CMD_OUTPUT_BYTES"
+	EnvMaxToolRounds             = "WB_MAX_TOOL_ROUNDS"
+	EnvContextWindowMsgs         = "WB_CONTEXT_WINDOW_MSGS"
+	EnvContextWindowMsgsBudgeted = "WB_CONTEXT_WINDOW_MSGS_BUDGETED"
+	EnvContextBudget             = "WB_CONTEXT_BUDGET_TOKENS"
+	EnvAutoCompactTokens         = "WB_AUTO_COMPACT_TOKENS"
+	EnvCompactRatioPre           = "WB_COMPACT_RATIO_PRE"
+	EnvCompactRatioMid           = "WB_COMPACT_RATIO_MID"
+	EnvCompactTokenCap           = "WB_COMPACT_TOKEN_CAP"
+	EnvModelWindowTokens         = "WB_MODEL_WINDOW_TOKENS"
 )
 
 // Upper bounds guard against a typo turning into a runaway process.
@@ -94,6 +100,9 @@ func ApplyLimits(cfg wb.TUIConfig) {
 		}},
 		{EnvContextWindowMsgs, cfg.ContextWindowMsgs, 8, maxContextWindowMsgs, func(v int) {
 			ContextWindowMsgs = v
+		}},
+		{EnvContextWindowMsgsBudgeted, cfg.ContextWindowMsgsBudgeted, 8, maxContextWindowMsgs, func(v int) {
+			ContextWindowMsgsBudgeted = v
 		}},
 		{EnvContextBudget, cfg.ContextBudgetTokens, 2000, maxContextBudget, func(v int) {
 			ContextBudgetTokens = v
@@ -145,6 +154,7 @@ func ResetLimits() {
 	MaxCmdOutputBytes = DefaultMaxCmdOutputBytes
 	MaxToolRounds = DefaultMaxToolRounds
 	ContextWindowMsgs = DefaultContextWindowMsgs
+	ContextWindowMsgsBudgeted = DefaultContextWindowMsgsBudgeted
 	ContextBudgetTokens = DefaultContextBudgetTokens
 	AutoCompactThresholdTokens = DefaultAutoCompactThresholdTokens
 	CompactPreSendRatio = DefaultCompactPreSendRatio

@@ -23,6 +23,8 @@ type TUIConfig struct {
 	MaxCmdOutputBytes  int `json:"maxCmdOutputBytes,omitempty"`
 	MaxToolRounds      int `json:"maxToolRounds,omitempty"`
 	ContextWindowMsgs  int `json:"contextWindowMsgs,omitempty"`
+	// Message-count floor used when contextBudgetTokens is active (default 150).
+	ContextWindowMsgsBudgeted int `json:"contextWindowMsgsBudgeted,omitempty"`
 	// Per-request token budget and the stored-history threshold that triggers
 	// automatic compaction. Env: WB_CONTEXT_BUDGET_TOKENS / WB_AUTO_COMPACT_TOKENS.
 	ContextBudgetTokens        int `json:"contextBudgetTokens,omitempty"`
