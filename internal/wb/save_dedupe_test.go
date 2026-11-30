@@ -1,7 +1,9 @@
 package wb
 
 import (
+	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -89,4 +91,43 @@ func splitLines(b []byte) []string {
 		out = append(out, string(cur))
 	}
 	return out
+}
+
+func TestPruneToolOutputsKeepsNewest(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("WORKBUDDY_CLI_HOME", home)
+	dir := ToolOutputDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// 12 files, written in order so mtime ordering is deterministic enough;
+	// backdate them explicitly to avoid filesystem timestamp granularity.
+	base := time.Now().Add(-time.Hour)
+	for i := 0; i < 12; i++ {
+		p := filepath.Join(dir, fmt.Sprintf("f%02d.txt", i))
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ts := base.Add(time.Duration(i) * time.Minute)
+		if err := os.Chtimes(p, ts, ts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pruneToolOutputs(dir, 5)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 5 {
+		t.Fatalf("kept %d files, want 5", len(entries))
+	}
+	// the 5 newest (f07..f11) must be the survivors
+	for _, want := range []string{"f07.txt", "f08.txt", "f09.txt", "f10.txt", "f11.txt"} {
+		if _, err := os.Stat(filepath.Join(dir, want)); err != nil {
+			t.Fatalf("%s should have survived the prune", want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "f00.txt")); err == nil {
+		t.Fatal("oldest file should have been pruned")
+	}
 }

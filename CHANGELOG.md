@@ -52,6 +52,17 @@ All notable changes to this project are documented here. The format follows
 - Compaction no longer produces an orphan `tool` message (and skips writing when
   it would not reduce the history).
 
+## [1.8.5] - 2026-12-01
+
+### Fixed
+
+- **压缩抖动**：把自动压缩阈值压到 6000 做压力测试时，一轮里触发了 60 次模型调用、
+  消耗 62.8 万 prompt token —— 每轮都重新压缩，而摘要又丢掉了"已处理到第几个文件"，
+  模型于是反复重读。现在两次压缩之间至少间隔 3 轮，且要求转写区较上次压缩后增长
+  25% 才允许再次压缩（`shouldRecompact`）。
+- **摘要保留进度清单**：压缩提示词新增【进度清单】章节，要求逐条列出已完成与待处理
+  项，并保留文件名/序号等可核对标识，避免压缩后重复执行。
+
 ## [1.8.4] - 2026-12-01
 
 ### Changed

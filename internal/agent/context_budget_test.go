@@ -177,3 +177,20 @@ func TestShouldAutoCompact(t *testing.T) {
 		t.Fatal("AutoCompactEnabled=false must disable compaction")
 	}
 }
+
+func TestShouldRecompactGuardsAgainstThrash(t *testing.T) {
+	if !shouldRecompact(50000, 0) {
+		t.Fatal("first compaction must always be allowed")
+	}
+	// just after compacting to 24000, the transcript at 26000 must not re-compact
+	if shouldRecompact(26000, 24000) {
+		t.Fatal("re-compacting after a tiny regrowth is thrash")
+	}
+	// 25% regrowth is the threshold
+	if !shouldRecompact(30000, 24000) {
+		t.Fatal("enough regrowth should allow another pass")
+	}
+	if shouldRecompact(29900, 24000) {
+		t.Fatal("below the regrowth threshold must be refused")
+	}
+}

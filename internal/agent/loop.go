@@ -40,6 +40,14 @@ const (
 	// elidedToolOutputRunes is what an old tool result is shrunk to once the
 	// budget is exceeded.
 	elidedToolOutputRunes = 600
+
+	// Compaction costs a full model call over the middle of the transcript, so it
+	// must not run on every round: require this many rounds since the last one
+	// and this much regrowth on top of the post-compaction size. Testing with a
+	// deliberately low threshold produced 60 model calls for a 10-file read
+	// because each compaction forgot which files were already processed.
+	compactCooldownRounds = 3
+	compactRegrowthPct    = 25
 )
 
 type ApprovalPolicy string
@@ -446,15 +454,32 @@ func recordTurnUsage(session *wb.Session, msgs []wb.Message, res *wb.CompletionR
 // passes the provider window the server silently truncates the middle of the
 // conversation — the model then "forgets" what it just did and starts repeating
 // the same tool call. Compacting up front keeps each turn recoverable.
-func maybeAutoCompact(ctx context.Context, session *wb.Session, roots []string, events chan<- Event) {
+// maybeAutoCompact compacts when the history is over the threshold and has grown
+// enough since the last compaction. baseline is the post-compaction token count
+// (0 when nothing has been compacted in this turn); the returned value is the new
+// baseline, so callers can enforce the cooldown across rounds.
+func maybeAutoCompact(ctx context.Context, session *wb.Session, roots []string, events chan<- Event, baseline int) (bool, int) {
 	if ctx.Err() != nil || !shouldAutoCompact(session) {
-		return
+		return false, baseline
+	}
+	if !shouldRecompact(wb.EstimateMessagesTokens(session.Messages), baseline) {
+		return false, baseline
 	}
 	res, err := CompactContext(ctx, session, "", roots)
 	if err != nil || res == nil {
-		return
+		return false, baseline
 	}
 	events <- Event{Kind: EventAutoCompacted, Compact: res}
+	return true, res.NewTokens
+}
+
+// shouldRecompact guards against compaction thrash: once compacted, wait until
+// the transcript has grown compactRegrowthPct over the new baseline.
+func shouldRecompact(est, baseline int) bool {
+	if baseline <= 0 {
+		return true
+	}
+	return est >= baseline+baseline*compactRegrowthPct/100
 }
 
 // shouldAutoCompact is the pure decision behind maybeAutoCompact: is the stored
@@ -484,16 +509,24 @@ func (r *Runner) RunTurn(ctx context.Context, session *wb.Session, roots []strin
 	}
 
 	var lastUsage *wb.UsageInfo
-	maybeAutoCompact(ctx, session, roots, events)
+	compactBaseline := 0
+	lastCompactRound := 0
+	if ok, base := maybeAutoCompact(ctx, session, roots, events, 0); ok {
+		compactBaseline = base
+	}
 	for round := 0; round < MaxToolRounds; round++ {
 		if ctx.Err() != nil {
 			events <- Event{Kind: EventTurnCancelled}
 			return
 		}
 		// Long turns can add tens of thousands of tokens of tool output between
-		// rounds; re-check the stored history instead of only before the turn.
-		if round > 0 {
-			maybeAutoCompact(ctx, session, roots, events)
+		// rounds; re-check the stored history instead of only before the turn,
+		// but respect the cooldown so compaction itself does not dominate.
+		if round > 0 && round-lastCompactRound >= compactCooldownRounds {
+			if ok, base := maybeAutoCompact(ctx, session, roots, events, compactBaseline); ok {
+				compactBaseline = base
+				lastCompactRound = round
+			}
 		}
 		events <- Event{Kind: EventRoundAdvance, Round: round + 1}
 
