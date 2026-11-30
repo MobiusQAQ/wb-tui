@@ -147,6 +147,22 @@ func (m *Model) switchModel(idOrAlias string) {
 func (m *Model) submitComposer() tea.Cmd {
 	raw := strings.TrimSpace(m.composer.Value())
 
+	// In persistent shell mode every line is a shell command. A blank
+	// line or a lone '!' leaves the mode.
+	if m.shellMode {
+		m.composer.Reset()
+		m.popupMode = ""
+		m.historyIdx = -1
+		m.resizeComponents()
+		if raw == "" || raw == "!" {
+			m.shellMode = false
+			m.composer.Placeholder = "输入消息，/ 查看命令，@ 引用工作区文件 (Enter 发送 · Ctrl+J 换行)..."
+			m.addNotice("已退出命令模式", false)
+			return nil
+		}
+		return m.runShellCommand(raw)
+	}
+
 	// Empty input + queued messages + busy => cut in line: cancel the current
 	// turn and fire the queued messages as soon as it ends.
 	if raw == "" {
@@ -165,6 +181,20 @@ func (m *Model) submitComposer() tea.Cmd {
 		return m.runSlashCommand(raw)
 	}
 
+	// "!" shell mode / "!command" one-shot (Claude Code style).
+	// A lone "!" toggles persistent shell mode; "!command" runs once.
+	if strings.HasPrefix(raw, "!") {
+		cmdText := strings.TrimSpace(strings.TrimPrefix(raw, "!"))
+		if cmdText == "" {
+			m.shellMode = true
+			m.popupMode = ""
+			m.composer.Placeholder = "输入 shell 命令（回车执行 · 单 ! / 空行 / Esc 退出）..."
+			m.addNotice("已进入命令模式：输入内容将作为 shell 命令执行（直接回车或 Esc 退出）", false)
+			return nil
+		}
+		return m.runShellCommand(cmdText)
+	}
+
 	// Busy with real content: queue it instead of dropping it.
 	if m.busy {
 		m.queuedMessages = append(m.queuedMessages, queuedMessage{
@@ -172,7 +202,10 @@ func (m *Model) submitComposer() tea.Cmd {
 			attachments: append([]string(nil), m.pendingAttachments...),
 		})
 		m.pendingAttachments = nil
-		m.addNotice(fmt.Sprintf("已排队第 %d 条消息；输入框留空再按 Enter 插队发送", len(m.queuedMessages)), false)
+		// Arm the flush immediately: queued messages go out when this turn ends.
+		// Empty-Enter insert still cancels early to make that happen sooner.
+		m.queueFlushPending = true
+		m.addNotice(fmt.Sprintf("已排队第 %d 条消息；本轮结束后自动发送（留空 Enter 可立即插队）", len(m.queuedMessages)), false)
 		return nil
 	}
 
@@ -224,6 +257,48 @@ func (m *Model) flushQueuedNow() tea.Cmd {
 	}
 	m.queuedMessages = nil
 	return m.startTurn(strings.Join(texts, "\n\n"), append(atts, m.pendingAttachments...))
+}
+
+// runShellCommand runs a shell command locally without touching the agent turn.
+// A placeholder item is appended immediately; handleShellFinished fills it in.
+func (m *Model) runShellCommand(command string) tea.Cmd {
+	m.shellSeq++
+	id := m.shellSeq
+	m.items = append(m.items, transcriptItem{
+		Kind:   itemShell,
+		Text:   command,
+		Output: "执行中…",
+		Status: toolRunning,
+		ToolID: fmt.Sprintf("shell-%d", id),
+	})
+	if m.shellItems == nil {
+		m.shellItems = map[int]int{}
+	}
+	m.shellItems[id] = len(m.items) - 1
+	m.autoFollow = true
+	m.refreshViewport()
+	roots := append([]string(nil), m.roots...)
+	return func() tea.Msg {
+		out, err := agent.RunShellCommand(roots, command)
+		return shellFinishedMsg{command: command, output: out, err: err}
+	}
+}
+
+// handleShellFinished fills the most recent running shell item with the result.
+func (m *Model) handleShellFinished(msg shellFinishedMsg) {
+	for i := len(m.items) - 1; i >= 0; i-- {
+		it := &m.items[i]
+		if it.Kind == itemShell && it.Text == msg.command && it.Status == toolRunning {
+			it.Output = msg.output
+			if msg.err != nil {
+				it.Status = toolFailed
+			} else {
+				it.Status = toolDone
+			}
+			break
+		}
+	}
+	m.refreshViewport()
 }
 
 // startTurn actually sends a user message and starts a RunTurn goroutine.

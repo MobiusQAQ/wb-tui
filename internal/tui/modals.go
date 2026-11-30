@@ -367,6 +367,7 @@ func (m *Model) renderHelpModal(boxW, innerW int) string {
 	lines = append(lines,
 		m.theme.Accent.Render("快捷键:"),
 		"  Enter             发送消息 / 确认选择",
+		"  !                进入命令模式（!command 直接执行一次，单 ! 切换）",
 		"  Ctrl+J / Alt+Enter 换行（SSH 终端通用）",
 		"  Tab               补全 / 命令或 @ 文件路径",
 		"  ↑ / ↓             历史输入 / 菜单选择",

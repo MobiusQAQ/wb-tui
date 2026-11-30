@@ -58,6 +58,14 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 
 	switch key {
 	case "esc":
+		if m.shellMode {
+			m.shellMode = false
+			m.popupMode = ""
+			m.composer.Placeholder = "输入消息，/ 查看命令，@ 引用工作区文件 (Enter 发送 · Ctrl+J 换行)..."
+			m.resizeComponents()
+			m.addNotice("已退出命令模式", false)
+			return nil
+		}
 		if m.popupMode != "" {
 			m.popupMode = ""
 			m.resizeComponents()
