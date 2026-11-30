@@ -23,6 +23,10 @@ type TUIConfig struct {
 	MaxCmdOutputBytes  int `json:"maxCmdOutputBytes,omitempty"`
 	MaxToolRounds      int `json:"maxToolRounds,omitempty"`
 	ContextWindowMsgs  int `json:"contextWindowMsgs,omitempty"`
+	// Per-request token budget and the stored-history threshold that triggers
+	// automatic compaction. Env: WB_CONTEXT_BUDGET_TOKENS / WB_AUTO_COMPACT_TOKENS.
+	ContextBudgetTokens        int `json:"contextBudgetTokens,omitempty"`
+	AutoCompactThresholdTokens int `json:"autoCompactThresholdTokens,omitempty"`
 }
 
 func ConfigFilePath() string {

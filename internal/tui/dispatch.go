@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,9 +23,16 @@ func (m *Model) handleAgentEvent(ev agent.Event) {
 	case agent.EventRoundAdvance:
 		m.turnRound = ev.Round
 	case agent.EventThinkingDelta:
+		// Streaming deltas arrive per token. Re-rendering the whole transcript on
+		// each one made a long answer cost seconds of pure CPU and throttled the
+		// stream itself; instead mark dirty and let the spinner tick paint (~10fps).
 		m.appendAssistantDelta("", ev.Delta)
+		m.renderDirty = true
+		return
 	case agent.EventTextDelta:
 		m.appendAssistantDelta(ev.Delta, "")
+		m.renderDirty = true
+		return
 	case agent.EventToolStart:
 		m.items = append(m.items, transcriptItem{
 			Kind:     itemTool,
@@ -49,6 +57,7 @@ func (m *Model) handleAgentEvent(ev agent.Event) {
 		}
 		m.resizeComponents()
 	case agent.EventToolFinished:
+		m.invalidateRender()
 		if m.pendingPerm != nil && m.pendingPerm.ToolCallID == ev.ToolCallID {
 			m.pendingPerm = nil
 			m.resizeComponents()
@@ -84,7 +93,14 @@ func (m *Model) handleAgentEvent(ev agent.Event) {
 		m.pendingPerm = nil
 		m.sealRunningTools(toolFailed, "已中断")
 		m.addNotice(fmt.Sprintf("请求出错: %v", ev.Err), true)
+	case agent.EventAutoCompacted:
+		if ev.Compact != nil {
+			m.addNotice(fmt.Sprintf("✓ 上下文自动压缩：%d → %d 条消息，约 %s → %s tokens",
+				ev.Compact.OldCount, ev.Compact.NewCount,
+				formatTokenCount(ev.Compact.OldTokens), formatTokenCount(ev.Compact.NewTokens)), false)
+		}
 	}
+	m.renderDirty = false
 	m.refreshViewport()
 }
 
@@ -106,6 +122,7 @@ func (m *Model) appendAssistantDelta(textDelta, reasonDelta string) {
 // because the turn was cancelled or failed: without it the spinner kept turning
 // forever on a turn that was over.
 func (m *Model) sealRunningTools(status toolStatus, note string) {
+	m.invalidateRender()
 	for i := range m.items {
 		if m.items[i].Kind == itemTool && m.items[i].Status == toolRunning {
 			m.items[i].Status = status
@@ -138,6 +155,9 @@ func (m *Model) saveConfig() {
 		ShowThinking: &showT,
 		VerboseTools: &verbT,
 		MouseEnabled: &mouseE,
+
+		ContextBudgetTokens:        agent.ContextBudgetTokens,
+		AutoCompactThresholdTokens: agent.AutoCompactThresholdTokens,
 	})
 }
 
@@ -507,6 +527,31 @@ func (m *Model) runSlashCommand(input string) tea.Cmd {
 			return nil
 		}
 		m.addNotice("✓ "+msg, false)
+		return nil
+	case "/budget":
+		if arg == "" {
+			m.addNotice(fmt.Sprintf("单次请求上下文预算: %s tokens（自动压缩阈值 %s）；用法 /budget 16000、/budget off",
+				formatTokenCount(agent.ContextBudgetTokens), formatTokenCount(agent.AutoCompactThresholdTokens)), false)
+			return nil
+		}
+		if strings.EqualFold(arg, "off") || arg == "0" {
+			agent.ContextBudgetTokens = 0
+			m.saveConfig()
+			m.addNotice("已关闭上下文预算（会发送完整历史，长会话容易超窗）", true)
+			return nil
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(arg))
+		if err != nil || n < 2000 || n > 400000 {
+			m.addNotice("预算需为 2000–400000 之间的整数，或 off 关闭", true)
+			return nil
+		}
+		agent.ContextBudgetTokens = n
+		if agent.AutoCompactThresholdTokens > n*2 {
+			agent.AutoCompactThresholdTokens = n * 2
+		}
+		m.saveConfig()
+		m.addNotice(fmt.Sprintf("上下文预算已设为 %s tokens（自动压缩阈值 %s）",
+			formatTokenCount(agent.ContextBudgetTokens), formatTokenCount(agent.AutoCompactThresholdTokens)), false)
 		return nil
 	case "/compact", "/compress":
 		if m.busy {

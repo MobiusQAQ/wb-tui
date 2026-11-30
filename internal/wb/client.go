@@ -210,6 +210,13 @@ func ScanAvailableModels(ctx context.Context, includeAll bool) (*ScanModelsResul
 	return &ScanModelsResult{Source: src, Models: models}, nil
 }
 
+// SendHistoryReasoning controls whether stored assistant thinking is replayed to
+// the API on later turns. Measured against the live endpoint: providers either
+// ignore it or bill it as prompt (12-32% of the context), and the server drops it
+// on its own once reasoning is disabled. Default off; WB_SEND_HISTORY_REASONING=1
+// restores the old behaviour.
+var SendHistoryReasoning = strings.TrimSpace(os.Getenv("WB_SEND_HISTORY_REASONING")) == "1"
+
 func buildChatPayload(opts ChatOptions) map[string]any {
 	model := opts.Model
 	if model == "" {
@@ -230,7 +237,7 @@ func buildChatPayload(opts ChatOptions) map[string]any {
 					"role":    m.Role,
 					"content": txt,
 				}
-				if m.Reasoning != "" {
+				if m.Reasoning != "" && SendHistoryReasoning {
 					entry["reasoning"] = m.Reasoning
 				}
 				msgs = append(msgs, entry)
@@ -252,14 +259,16 @@ func buildChatPayload(opts ChatOptions) map[string]any {
 			if m.Name != "" {
 				entry["name"] = m.Name
 			}
-			if m.Reasoning != "" {
-				entry["reasoning"] = m.Reasoning
-			}
-			if m.ReasoningContent != "" {
-				entry["reasoning_content"] = m.ReasoningContent
-			}
-			if m.ReasoningDetails != nil {
-				entry["reasoning_details"] = m.ReasoningDetails
+			if SendHistoryReasoning {
+				if m.Reasoning != "" {
+					entry["reasoning"] = m.Reasoning
+				}
+				if m.ReasoningContent != "" {
+					entry["reasoning_content"] = m.ReasoningContent
+				}
+				if m.ReasoningDetails != nil {
+					entry["reasoning_details"] = m.ReasoningDetails
+				}
 			}
 			msgs = append(msgs, entry)
 		}

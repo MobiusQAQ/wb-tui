@@ -163,6 +163,15 @@ type Model struct {
 	loginCancel  context.CancelFunc
 
 	statusToast string
+
+	// renderDirty marks transcript changes that arrived as streaming deltas.
+	// They are painted on the next spinner tick instead of on every token.
+	renderDirty bool
+
+	// tcache memoises rendered transcript blocks; renderEpoch is bumped by
+	// anything that mutates an item older than the tail.
+	tcache      transcriptCache
+	renderEpoch int
 }
 
 func NewModel(opts Options) Model {
@@ -387,6 +396,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.spinner, cmd = m.spinner.Update(msg)
 		cmds = append(cmds, cmd)
 		if m.busy || (m.modal == modalLogin && m.loginStage == loginBrowserPolling) {
+			m.renderDirty = false
 			m.refreshViewport()
 		}
 

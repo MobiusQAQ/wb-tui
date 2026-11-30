@@ -1,0 +1,179 @@
+package agent
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/MobiusQAQ/wb-tui/internal/wb"
+)
+
+// buildLongSession mirrors the shape that used to blow the window: many
+// assistant/tool exchange pairs where every tool result is near the 8k cap.
+func buildLongSession(pairs int) []wb.Message {
+	msgs := []wb.Message{{Role: "system", Content: "sys prompt"}}
+	for i := 0; i < pairs; i++ {
+		id := fmt.Sprintf("call_%03d", i)
+		msgs = append(msgs,
+			wb.Message{Role: "user", Content: fmt.Sprintf("step %d", i)},
+			wb.Message{
+				Role: "assistant",
+				ToolCalls: []wb.ToolCall{{
+					ID:       id,
+					Type:     "function",
+					Function: wb.FunctionCall{Name: "bash", Arguments: `{"command":"ls"}`},
+				}},
+				Reasoning: strings.Repeat("think", 100),
+			},
+			wb.Message{Role: "tool", ToolCallID: id, Content: strings.Repeat("x", 8000)},
+		)
+	}
+	return msgs
+}
+
+func TestWindowMessagesRespectsTokenBudget(t *testing.T) {
+	resetForTest(t)
+	ResetLimits()
+	ContextBudgetTokens = 6000
+
+	full := buildLongSession(30)
+	before := wb.EstimateMessagesTokens(full)
+	out := windowMessages(full)
+	after := wb.EstimateMessagesTokens(out)
+
+	if before < 40000 {
+		t.Fatalf("test fixture too small: %d tokens", before)
+	}
+	if after > ContextBudgetTokens {
+		t.Fatalf("budget exceeded: %d > %d", after, ContextBudgetTokens)
+	}
+	if out[0].Role != "system" {
+		t.Fatalf("system message must stay first, got %q", out[0].Role)
+	}
+	// The tail of the conversation (the current step) must survive verbatim.
+	lastFull := wb.MessageText(full[len(full)-1])
+	lastOut := wb.MessageText(out[len(out)-1])
+	if lastFull != lastOut {
+		t.Fatalf("tail message was mutated:\nwant %.60q\ngot  %.60q", lastFull, lastOut)
+	}
+}
+
+func TestWindowMessagesKeepsToolPairing(t *testing.T) {
+	resetForTest(t)
+	ResetLimits()
+	ContextBudgetTokens = 6000
+
+	out := windowMessages(buildLongSession(30))
+
+	if out[1].Role == "tool" {
+		t.Fatal("window must not start with an orphan tool message")
+	}
+	// Every tool message must answer a tool call that is still in the window.
+	pending := map[string]bool{}
+	for _, m := range out {
+		if m.Role == "assistant" {
+			for _, tc := range m.ToolCalls {
+				pending[tc.ID] = true
+			}
+		}
+		if m.Role == "tool" {
+			if !pending[m.ToolCallID] {
+				t.Fatalf("orphan tool message %q", m.ToolCallID)
+			}
+			delete(pending, m.ToolCallID)
+		}
+	}
+	if len(pending) != 0 {
+		t.Fatalf("assistant tool calls left unanswered: %v", pending)
+	}
+}
+
+func TestWindowMessagesElidesBeforeDropping(t *testing.T) {
+	resetForTest(t)
+	ResetLimits()
+	// Large enough that stage-1 elision alone should be able to fit the window,
+	// so no message get dropped.
+	ContextBudgetTokens = 12000
+
+	full := buildLongSession(12)
+	out := windowMessages(full)
+
+	if len(out) != len(full) {
+		t.Fatalf("elision should have sufficed: kept %d of %d messages", len(out), len(full))
+	}
+	elided := 0
+	for _, m := range out {
+		if strings.Contains(wb.MessageText(m), "已省略") {
+			elided++
+		}
+	}
+	if elided == 0 {
+		t.Fatal("expected some old tool output to be elided")
+	}
+	// Elided output must tell the model what happened, not silently truncate.
+	marked := false
+	for _, m := range out {
+		if m.Role == "tool" && strings.Contains(wb.MessageText(m), "如需完整内容请重新读取") {
+			marked = true
+			break
+		}
+	}
+	if !marked {
+		t.Fatal("no tool message carries the elision marker")
+	}
+}
+
+func TestWindowMessagesBudgetDisabledKeepsOldBehaviour(t *testing.T) {
+	resetForTest(t)
+	ResetLimits()
+	ContextBudgetTokens = 0
+	ContextWindowMsgs = 80
+
+	out := windowMessages(buildLongSession(10))
+	if len(out) != 31 {
+		t.Fatalf("with budget disabled all 1+30 messages should survive, got %d", len(out))
+	}
+}
+
+func TestElideToolOutputKeepsHead(t *testing.T) {
+	got := elideToolOutput(strings.Repeat("a", elidedToolOutputRunes+500))
+	if !strings.HasPrefix(got, strings.Repeat("a", 50)) {
+		t.Fatal("head of the tool output must be preserved")
+	}
+	if !strings.Contains(got, "已省略 500 字符") {
+		t.Fatalf("missing elision count: %.80q", got[len(got)-80:])
+	}
+}
+
+func TestShouldAutoCompact(t *testing.T) {
+	resetForTest(t)
+	ResetLimits()
+
+	short := &wb.Session{Messages: []wb.Message{{Role: "user", Content: "hi"}}}
+	if shouldAutoCompact(short) {
+		t.Fatal("a two-message session must not trigger compaction")
+	}
+
+	big := &wb.Session{}
+	for i := 0; i < 40; i++ {
+		big.Messages = append(big.Messages,
+			wb.Message{Role: "user", Content: "step"},
+			wb.Message{Role: "assistant", Content: strings.Repeat("x", 4000)},
+		)
+	}
+	AutoCompactThresholdTokens = 40000
+	if !shouldAutoCompact(big) {
+		t.Fatal("a session past the threshold should compact")
+	}
+
+	AutoCompactThresholdTokens = 0
+	if shouldAutoCompact(big) {
+		t.Fatal("threshold 0 disables compaction")
+	}
+
+	AutoCompactThresholdTokens = 40000
+	AutoCompactEnabled = false
+	if shouldAutoCompact(big) {
+		t.Fatal("AutoCompactEnabled=false must disable compaction")
+	}
+}

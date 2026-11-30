@@ -3,8 +3,10 @@ package tui
 import (
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/MobiusQAQ/wb-tui/internal/agent"
 	"github.com/MobiusQAQ/wb-tui/internal/wb"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/mattn/go-runewidth"
@@ -40,83 +42,161 @@ func (m Model) View() string {
 	return strings.Join(sections, "\n")
 }
 
+// transcriptCache memoises the rendered blocks of every transcript item except
+// the last one. Streaming only ever grows the final item, so its block is
+// rebuilt each frame while the (potentially megabyte-sized) prefix is reused.
+// Anything that mutates an older item bumps renderEpoch and invalidates it.
+type transcriptCache struct {
+	width        int
+	showThinking bool
+	verboseTools bool
+	theme        string
+	epoch        int
+	n            int      // how many items are already in blocks
+	blocks       []string // rendered blocks for items[0:n]
+}
+
 func (m *Model) renderTranscript() string {
 	w := m.width - 2
 	if w < 24 {
 		w = 24
 	}
-	var blocks []string
+	blocks := make([]string, 0, len(m.items)+1)
 	blocks = append(blocks, m.renderBanner(w))
 
-	for _, it := range m.items {
-		switch it.Kind {
-		case itemUser:
-			wrapped := WrapText(it.Text, w-4)
-			var uLines []string
-			for idx, l := range strings.Split(wrapped, "\n") {
-				prefix := m.theme.UserPrompt.Render("› ")
-				if idx > 0 {
-					prefix = "  "
-				}
-				uLines = append(uLines, prefix+m.theme.UserText.Render(l))
-			}
-			blocks = append(blocks, strings.Join(uLines, "\n"))
+	c := &m.tcache
+	valid := c.width == w &&
+		c.showThinking == m.showThinking &&
+		c.verboseTools == m.verboseTools &&
+		c.theme == m.theme.Name &&
+		c.epoch == m.renderEpoch &&
+		c.n <= len(m.items)
+	if !valid {
+		c.width, c.showThinking, c.verboseTools = w, m.showThinking, m.verboseTools
+		c.theme, c.epoch, c.n = m.theme.Name, m.renderEpoch, 0
+		c.blocks = c.blocks[:0]
+	}
 
-		case itemTool:
-			blocks = append(blocks, m.renderToolItem(it, w))
-
-		case itemAssistant:
-			var parts []string
-			if it.Reasoning != "" {
-				if m.showThinking {
-					rw := w - 4
-					wrapped := WrapText(strings.TrimSpace(it.Reasoning), rw)
-					var tLines []string
-					tLines = append(tLines, m.theme.Warning.Render("• 思考过程 (Ctrl+T 折叠)"))
-					for _, l := range strings.Split(wrapped, "\n") {
-						tLines = append(tLines, m.theme.Dim.Render("  │ ")+m.theme.Thinking.Render(l))
-					}
-					parts = append(parts, strings.Join(tLines, "\n"))
-				} else {
-					linesCount := strings.Count(it.Reasoning, "\n") + 1
-					parts = append(parts, m.theme.Dim.Render(fmt.Sprintf("• 思考过程已折叠 (%d 行，按 Ctrl+T 展开)", linesCount)))
-				}
-			}
-			if it.Text != "" {
-				parts = append(parts, RenderMarkdown(it.Text, w, m.theme))
-			}
-			if len(parts) > 0 {
-				blocks = append(blocks, strings.Join(parts, "\n\n"))
-			}
-
-		case itemNotice:
-			style := m.theme.Muted
-			prefix := "• "
-			if it.IsError {
-				style = m.theme.Error
-				prefix = "⚠ "
-			}
-			blocks = append(blocks, style.Render(WrapText(prefix+it.Text, w)))
-
-		case itemShell:
-			var out []string
-			prompt := m.theme.Success.Render("$ ")
-			out = append(out, prompt+m.theme.Accent.Render(it.Text))
-			if it.Output != "" {
-				outStyle := m.theme.Muted
-				if it.Status == toolFailed || it.IsError {
-					outStyle = m.theme.Error
-				}
-				for _, ln := range strings.Split(strings.TrimRight(it.Output, "\n"), "\n") {
-					for _, wl := range strings.Split(WrapText(ln, w-2), "\n") {
-						out = append(out, outStyle.Render(wl))
-					}
-				}
-			}
-			blocks = append(blocks, strings.Join(out, "\n"))
+	// Everything except the tail item is stable for this frame.
+	stable := len(m.items) - 1
+	if stable < 0 {
+		stable = 0
+	}
+	next := c.n
+	for ; next < stable; next++ {
+		// A running tool renders a spinner: never freeze it into the cache.
+		if m.items[next].Kind == itemTool && m.items[next].Status == toolRunning {
+			break
+		}
+		c.blocks = append(c.blocks, m.renderItem(m.items[next], w))
+	}
+	c.n = next
+	blocks = append(blocks, c.blocks...)
+	if len(m.items) > 0 {
+		if tail := m.renderItem(m.items[len(m.items)-1], w); tail != "" {
+			blocks = append(blocks, tail)
 		}
 	}
 	return strings.Join(blocks, "\n\n")
+}
+
+// renderItem renders one transcript entry. Empty string means "render nothing".
+func (m *Model) renderItem(it transcriptItem, w int) string {
+	switch it.Kind {
+	case itemUser:
+		wrapped := WrapText(it.Text, w-4)
+		var uLines []string
+		for idx, l := range strings.Split(wrapped, "\n") {
+			prefix := m.theme.UserPrompt.Render("› ")
+			if idx > 0 {
+				prefix = "  "
+			}
+			uLines = append(uLines, prefix+m.theme.UserText.Render(l))
+		}
+		return strings.Join(uLines, "\n")
+
+	case itemTool:
+		return m.renderToolItem(it, w)
+
+	case itemAssistant:
+		var parts []string
+		if it.Reasoning != "" {
+			if m.showThinking {
+				rw := w - 4
+				wrapped := WrapText(strings.TrimSpace(it.Reasoning), rw)
+				var tLines []string
+				tLines = append(tLines, m.theme.Warning.Render("• 思考过程 (Ctrl+T 折叠)"))
+				for _, l := range strings.Split(wrapped, "\n") {
+					tLines = append(tLines, m.theme.Dim.Render("  │ ")+m.theme.Thinking.Render(l))
+				}
+				parts = append(parts, strings.Join(tLines, "\n"))
+			} else {
+				linesCount := strings.Count(it.Reasoning, "\n") + 1
+				parts = append(parts, m.theme.Dim.Render(fmt.Sprintf("• 思考过程已折叠 (%d 行，按 Ctrl+T 展开)", linesCount)))
+			}
+		}
+		if it.Text != "" {
+			parts = append(parts, RenderMarkdown(it.Text, w, m.theme))
+		}
+		if len(parts) == 0 {
+			return ""
+		}
+		return strings.Join(parts, "\n\n")
+
+	case itemNotice:
+		style := m.theme.Muted
+		prefix := "• "
+		if it.IsError {
+			style = m.theme.Error
+			prefix = "⚠ "
+		}
+		return style.Render(WrapText(prefix+it.Text, w))
+
+	case itemShell:
+		var out []string
+		prompt := m.theme.Success.Render("$ ")
+		out = append(out, prompt+m.theme.Accent.Render(it.Text))
+		if it.Output != "" {
+			outStyle := m.theme.Muted
+			if it.Status == toolFailed || it.IsError {
+				outStyle = m.theme.Error
+			}
+			for _, ln := range strings.Split(strings.TrimRight(it.Output, "\n"), "\n") {
+				for _, wl := range strings.Split(WrapText(ln, w-2), "\n") {
+					out = append(out, outStyle.Render(wl))
+				}
+			}
+		}
+		return strings.Join(out, "\n")
+	}
+	return ""
+}
+
+// invalidateRender drops the memoised prefix. Call it from anything that mutates
+// an item older than the tail (tool result arriving, status change, replay).
+func (m *Model) invalidateRender() {
+	m.renderEpoch++
+	m.tcache.n = 0
+	m.tcache.blocks = m.tcache.blocks[:0]
+}
+
+// StatusInfo touches disk (auth.json + wbipc socket). The banner is rebuilt on
+// every frame, so cache it briefly instead of hitting the filesystem per repaint.
+var (
+	statusCacheMu   sync.Mutex
+	statusCacheInfo wb.StatusInfo
+	statusCacheAt   time.Time
+)
+
+func cachedStatusInfo() wb.StatusInfo {
+	statusCacheMu.Lock()
+	defer statusCacheMu.Unlock()
+	if !statusCacheAt.IsZero() && time.Since(statusCacheAt) < 2*time.Second {
+		return statusCacheInfo
+	}
+	statusCacheInfo = wb.GetStatusInfo()
+	statusCacheAt = time.Now()
+	return statusCacheInfo
 }
 
 func (m *Model) renderBanner(w int) string {
@@ -126,7 +206,7 @@ func (m *Model) renderBanner(w int) string {
 	}
 	innerW := boxW - 4
 
-	info := wb.GetStatusInfo()
+	info := cachedStatusInfo()
 	authLabel := m.theme.Warning.Render("未登录 (/login)")
 	if info.CLILoggedIn {
 		who := info.AuthSource
@@ -308,14 +388,13 @@ func (m *Model) renderFooter() string {
 			prefix = "~"
 		}
 		tokPart = " · tok:" + prefix + formatTokenCount(m.session.Stats.TotalTokens)
-		if m.session.Stats.LastContextTokens > 0 {
-			for _, mod := range m.models {
-				if mod.ID == m.session.Model && mod.MaxInputTokens > 0 {
-					pct := (m.session.Stats.LastContextTokens * 100) / mod.MaxInputTokens
-					tokPart += fmt.Sprintf(" (ctx %d%%)", pct)
-					break
-				}
-			}
+		// The real constraint is our own per-request budget, not the model window:
+		// showing "3%" of a 1M window told the user nothing while requests were
+		// being trimmed at 24k.
+		if used := m.session.Stats.LastContextTokens; used > 0 && agent.ContextBudgetTokens > 0 {
+			pct := (used * 100) / agent.ContextBudgetTokens
+			tokPart += fmt.Sprintf(" (ctx %s/%s %d%%)",
+				formatTokenCount(used), formatTokenCount(agent.ContextBudgetTokens), pct)
 		}
 	}
 	left := fmt.Sprintf(" %s%s · %s · %s%s", m.session.Model, effort, m.session.Mode, string(m.runner.Approval), tokPart)

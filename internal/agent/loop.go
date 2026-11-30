@@ -17,6 +17,29 @@ import (
 var (
 	MaxToolRounds     = DefaultMaxToolRounds
 	ContextWindowMsgs = DefaultContextWindowMsgs
+
+	// ContextBudgetTokens caps how many tokens one model request may carry.
+	// Counting messages alone is not enough: two 8k-rune tool results blow past
+	// any sane window while still being "80 messages". See windowMessages.
+	ContextBudgetTokens = DefaultContextBudgetTokens
+
+	// AutoCompactThresholdTokens triggers CompactContext before a turn once the
+	// stored history exceeds it, so long sessions stay inside the budget instead
+	// of degrading into server-side truncation.
+	AutoCompactThresholdTokens = DefaultAutoCompactThresholdTokens
+
+	// AutoCompactEnabled turns the pre-turn compaction on. Tests disable it.
+	AutoCompactEnabled = true
+)
+
+// Budget-pass tuning.
+const (
+	// keepRecentMessages is never dropped by the token budget pass; the model
+	// always sees the tail of the conversation verbatim.
+	keepRecentMessages = 6
+	// elidedToolOutputRunes is what an old tool result is shrunk to once the
+	// budget is exceeded.
+	elidedToolOutputRunes = 600
 )
 
 type ApprovalPolicy string
@@ -58,6 +81,7 @@ const (
 	EventTurnDone
 	EventTurnCancelled
 	EventTurnError
+	EventAutoCompacted
 )
 
 type Event struct {
@@ -72,6 +96,7 @@ type Event struct {
 	Round      int
 	Usage      *wb.UsageInfo
 	Err        error
+	Compact    *CompactResult
 }
 
 type Runner struct {
@@ -214,6 +239,11 @@ func (r *Runner) allowForSession(name string) {
 	r.alwaysAllow[name] = true
 }
 
+// windowMessages decides what actually goes to the model: the last
+// ContextWindowMsgs non-system messages, trimmed further until the request fits
+// in ContextBudgetTokens. Historical tool output is elided first (stub keeps the
+// shape, drops the bytes), then the oldest exchanges are dropped. The tail is
+// never touched, so the current turn always stays intact.
 func windowMessages(msgs []wb.Message) []wb.Message {
 	msgs = wb.SanitizeMessages(msgs)
 	var systems, rest []wb.Message
@@ -227,13 +257,86 @@ func windowMessages(msgs []wb.Message) []wb.Message {
 	if n := ContextWindowMsgs; n > 0 && len(rest) > n {
 		rest = rest[len(rest)-n:]
 	}
-	for len(rest) > 0 && rest[0].Role == "tool" {
-		rest = rest[1:]
-	}
+	rest = trimLeadingToolMessages(rest)
+	rest = enforceTokenBudget(rest)
 	out := make([]wb.Message, 0, len(systems)+len(rest))
 	out = append(out, systems...)
 	out = append(out, rest...)
 	return out
+}
+
+func trimLeadingToolMessages(rest []wb.Message) []wb.Message {
+	for len(rest) > 0 && rest[0].Role == "tool" {
+		rest = rest[1:]
+	}
+	return rest
+}
+
+// enforceTokenBudget shrinks rest in place-ish (value copies) until it fits.
+func enforceTokenBudget(rest []wb.Message) []wb.Message {
+	budget := ContextBudgetTokens
+	if budget <= 0 || len(rest) == 0 {
+		return rest
+	}
+	if wb.EstimateMessagesTokens(rest) <= budget {
+		return rest
+	}
+
+	// Stage 1: elide old tool results, oldest first, one at a time.
+	for i := 0; i < len(rest)-keepRecentMessages; i++ {
+		if wb.EstimateMessagesTokens(rest) <= budget {
+			return rest
+		}
+		if rest[i].Role == "assistant" {
+			elideOldToolArgs(&rest[i])
+			continue
+		}
+		if rest[i].Role != "tool" {
+			continue
+		}
+		txt, ok := rest[i].Content.(string)
+		if !ok || len([]rune(txt)) <= elidedToolOutputRunes {
+			continue
+		}
+		rest[i].Content = elideToolOutput(txt)
+	}
+
+	// Stage 2: drop the oldest messages, keeping the recent tail verbatim.
+	for len(rest) > keepRecentMessages && wb.EstimateMessagesTokens(rest) > budget {
+		rest = trimLeadingToolMessages(rest[1:])
+	}
+	return rest
+}
+
+// elideOldToolArgs shrinks a historical tool call's arguments. Inline multi-KB
+// scripts were the single biggest prompt consumer after tool output (27% of one
+// measured request), and the model only needs to know a call happened, not its
+// exact bytes, once it is several rounds old.
+func elideOldToolArgs(m *wb.Message) {
+	if len(m.ToolCalls) == 0 {
+		return
+	}
+	changed := false
+	calls := make([]wb.ToolCall, len(m.ToolCalls))
+	copy(calls, m.ToolCalls)
+	for i := range calls {
+		if len([]rune(calls[i].Function.Arguments)) > elidedToolOutputRunes {
+			calls[i].Function.Arguments = `{"_elided":"历史工具调用参数已省略"}`
+			changed = true
+		}
+	}
+	if changed {
+		m.ToolCalls = calls
+	}
+}
+
+// elideToolOutput keeps the head of a tool result plus an explicit marker, so the
+// model knows it is looking at a cut-down result and can re-read the source
+// instead of assuming the data was complete.
+func elideToolOutput(txt string) string {
+	runes := []rune(txt)
+	kept := string(runes[:elidedToolOutputRunes])
+	return kept + fmt.Sprintf("\n\n…[已省略 %d 字符的历史工具输出；如需完整内容请重新读取]", len(runes)-elidedToolOutputRunes)
 }
 
 // ResolveSystemArg resolves `-s` value, supporting `@path/to/file` without truncation.
@@ -338,6 +441,34 @@ func recordTurnUsage(session *wb.Session, msgs []wb.Message, res *wb.CompletionR
 	return u
 }
 
+// maybeAutoCompact keeps long sessions from degrading. Without it the stored
+// history grows without bound, every request re-sends it, and once the payload
+// passes the provider window the server silently truncates the middle of the
+// conversation — the model then "forgets" what it just did and starts repeating
+// the same tool call. Compacting up front keeps each turn recoverable.
+func maybeAutoCompact(ctx context.Context, session *wb.Session, roots []string, events chan<- Event) {
+	if ctx.Err() != nil || !shouldAutoCompact(session) {
+		return
+	}
+	res, err := CompactContext(ctx, session, "", roots)
+	if err != nil || res == nil {
+		return
+	}
+	events <- Event{Kind: EventAutoCompacted, Compact: res}
+}
+
+// shouldAutoCompact is the pure decision behind maybeAutoCompact: is the stored
+// history big enough to be worth summarising?
+func shouldAutoCompact(session *wb.Session) bool {
+	if !AutoCompactEnabled || session == nil || AutoCompactThresholdTokens <= 0 {
+		return false
+	}
+	if len(session.Messages) <= keepRecentMessages*2 {
+		return false
+	}
+	return wb.EstimateMessagesTokens(session.Messages) > AutoCompactThresholdTokens
+}
+
 func (r *Runner) RunTurn(ctx context.Context, session *wb.Session, roots []string, events chan<- Event) {
 	defer close(events)
 
@@ -353,10 +484,16 @@ func (r *Runner) RunTurn(ctx context.Context, session *wb.Session, roots []strin
 	}
 
 	var lastUsage *wb.UsageInfo
+	maybeAutoCompact(ctx, session, roots, events)
 	for round := 0; round < MaxToolRounds; round++ {
 		if ctx.Err() != nil {
 			events <- Event{Kind: EventTurnCancelled}
 			return
+		}
+		// Long turns can add tens of thousands of tokens of tool output between
+		// rounds; re-check the stored history instead of only before the turn.
+		if round > 0 {
+			maybeAutoCompact(ctx, session, roots, events)
 		}
 		events <- Event{Kind: EventRoundAdvance, Round: round + 1}
 

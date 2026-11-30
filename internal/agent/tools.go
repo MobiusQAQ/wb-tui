@@ -251,7 +251,7 @@ func execReadFile(roots []string, args ToolArgs, policy ApprovalPolicy) ToolExec
 			text = ""
 		}
 	}
-	shown := truncateRunes(text, MaxToolOutputRunes)
+	shown := capToolOutput("read_file", text)
 	preview := fmt.Sprintf("Read %d lines from %s", len(lines), args.Path)
 	return ToolExecResult{Output: shown, Preview: preview}
 }
@@ -286,7 +286,7 @@ func execListDir(roots []string, args ToolArgs, policy ApprovalPolicy) ToolExecR
 		out = "(空目录)"
 	}
 	return ToolExecResult{
-		Output:  truncateRunes(out, MaxToolOutputRunes),
+		Output:  capToolOutput("bash", out),
 		Preview: fmt.Sprintf("Listed %d entries", len(lines)),
 	}
 }
@@ -408,7 +408,7 @@ func execBash(ctx context.Context, roots []string, command string) ToolExecResul
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 			limit := CmdTimeout.String()
 			return ToolExecResult{
-				Output:  truncateRunes(out.String()+"\n[command timed out after "+limit+"]", MaxToolOutputRunes),
+				Output:  capToolOutput("bash", out.String()+"\n[command timed out after "+limit+"]"),
 				Preview: "Timed out (" + limit + ")",
 				Err:     err,
 			}
@@ -430,9 +430,31 @@ func execBash(ctx context.Context, roots []string, command string) ToolExecResul
 	}
 	text += fmt.Sprintf("exit %d", exitCode)
 	return ToolExecResult{
-		Output:  truncateRunes(text, MaxToolOutputRunes),
+		Output:  capToolOutput("bash", text),
 		Preview: fmt.Sprintf("exit %d", exitCode),
 	}
+}
+
+// capToolOutput bounds what a tool hands back to the model. Oversized output is
+// written to disk first so nothing is lost: the model gets the head plus the
+// path, and can read_file the rest if it actually needs it. Truncating without a
+// trail made the model assume it had seen everything.
+func capToolOutput(tool, s string) string {
+	max := MaxToolOutputRunes
+	if max <= 0 {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	head := string(runes[:max])
+	total := len(runes)
+	path, err := wb.SaveToolOutput(tool, s)
+	if err != nil {
+		return head + fmt.Sprintf("\n[输出已截断：共 %d 字符，仅显示前 %d 字符]", total, max)
+	}
+	return head + fmt.Sprintf("\n[输出已截断：共 %d 字符；完整内容已保存到 %s（可用 read_file 分段读取）]", total, path)
 }
 
 func truncateRunes(s string, max int) string {

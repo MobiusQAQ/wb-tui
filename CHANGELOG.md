@@ -52,6 +52,64 @@ All notable changes to this project are documented here. The format follows
 - Compaction no longer produces an orphan `tool` message (and skips writing when
   it would not reduce the history).
 
+## [1.8.4] - 2026-12-01
+
+### Changed
+
+- **转写区渲染前缀缓存**：`renderTranscript` 现在只重画最后一个条目，之前的内容按
+  （宽度、思考展开、详细工具、主题）缓存，任何对旧条目的修改都会通过
+  `renderEpoch` 让缓存失效。之前每帧都要重新跑一遍全文 Markdown 渲染与 CJK 换行，
+  1.24 MB 的大会话单帧 18 ms；缓存命中后只剩最后一帧的成本。
+- **自动压缩改为轮内复查**：以前只在一轮开始前检查一次，一轮里几十次工具调用
+  攒出来的输出不再复查。现在每轮开始都检查 `shouldAutoCompact`，超阈值即压缩；
+  压缩提示不再重放转写区（轮内重放会打乱正在进行的工具卡片）。
+
+## [1.8.3] - 2026-12-01
+
+### Changed
+
+- **工具输出上限 8000 → 3000 runes**，超出部分不再直接丢弃：完整内容写到
+  `~/.workbuddy-cli/tool-output/<tool>-<ts>.txt`，模型拿到"头部 + 路径 + 总字符数"，
+  需要时用 `read_file` 分段读回。之前静默截断会让模型以为已经看到全部。
+- **历史工具调用参数也会被省略**：一轮里 1.5–3.5 KB 的内联脚本在窗口内能占到
+  prompt 的 27%，现在旧轮次的 `tool_calls.arguments` 超过 600 字符就替换成
+  `{"_elided":"历史工具调用参数已省略"}`（调用名、id 保留）。
+- **会话保存去重 + 去掉缩进**：`SaveSession` 改用 `json.Marshal`，且与上次写入
+  内容完全相同时直接跳过。每轮工具往返都会保存一次，其中约一半是逐字节相同的。
+
+### Added
+
+- `/budget` 命令：查看/设置单次请求的上下文预算（`/budget 16000`、`/budget off`），
+  持久化到 `tui-config.json` 的 `contextBudgetTokens`。
+- 页脚上下文显示改为 **`ctx 已用/预算 百分比`**（此前按模型窗口算，1M 窗口下永远
+  显示个位数百分比，没有参考价值）。
+
+## [1.8.2] - 2026-11-30
+
+### Fixed
+
+- **上下文无上限导致长会话循环**：`windowMessages` 以前只按条数裁剪（80 条），
+  单条工具结果可达 8k runes，实测一次请求能到 6 万 token；越过模型窗口后被
+  服务端静默截断，模型随之"忘记"刚做过什么，开始反复调用同一个工具。现在加了
+  `ContextBudgetTokens`（默认 24000）令牌预算：先按需把历史工具输出缩到 600 字符
+  并标注"已省略"，不够再按最旧优先丢整段，尾部最近 6 条消息永不裁剪，工具调用
+  与结果的配对保持不变。实测两条 dsh+web 会话的请求体从 60222/63013 token 降到
+  24338/24523 token。
+- **历史 thinking 不再回传**：`buildChatPayload` 以前把每条 assistant 的
+  `reasoning` 原样发给服务端（占请求 12–32%），而它既不影响回答又有计费。
+  默认关闭，`WB_SEND_HISTORY_REASONING=1` 可恢复。
+- **自动压缩**：新增 `AutoCompactThresholdTokens`（默认 40000），一轮开始前
+  超过阈值先跑 `CompactContext` 并把结果作为通知显示，避免会话无限膨胀。
+- **流式渲染**：流式增量不再每个 token 全量重绘一次转写区，改为标记脏页由
+  spinner tick 统一刷新，长回答不再把 UI 线程钉死。
+- **banner 每帧读盘**：登录态与 WBIPC 探测结果缓存 2 秒，不再每次重绘都读
+  `auth.json`。
+
+### Added
+
+- 配置项 `contextBudgetTokens` / `autoCompactThresholdTokens`，对应环境变量
+  `WB_CONTEXT_BUDGET_TOKENS` / `WB_AUTO_COMPACT_TOKENS`。
+
 ## [1.8.1] - 2026-11-29
 
 ### Fixed

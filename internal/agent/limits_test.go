@@ -25,8 +25,11 @@ func TestDefaultsAreHistoricalValues(t *testing.T) {
 	if CmdTimeout != 60*time.Second {
 		t.Fatalf("CmdTimeout default = %v", CmdTimeout)
 	}
-	if MaxToolOutputRunes != 8000 || MaxCmdOutputBytes != 20000 {
+	if MaxToolOutputRunes != DefaultMaxToolOutputRunes || MaxCmdOutputBytes != 20000 {
 		t.Fatalf("output caps = %d/%d", MaxToolOutputRunes, MaxCmdOutputBytes)
+	}
+	if DefaultMaxToolOutputRunes != 3000 {
+		t.Fatalf("tool output cap should stay small enough to leave room for history: %d", DefaultMaxToolOutputRunes)
 	}
 	if MaxToolRounds != 500 || ContextWindowMsgs != 80 {
 		t.Fatalf("rounds/window = %d/%d", MaxToolRounds, ContextWindowMsgs)

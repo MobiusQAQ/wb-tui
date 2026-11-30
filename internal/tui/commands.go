@@ -26,6 +26,7 @@ var SlashCommands = []SlashCommand{
 	{Name: "/diff", Description: "查看当前 Git 工作区变更摘要", Hint: ""},
 	{Name: "/undo", Description: "回滚上一次 write_file 修改的文件", Hint: ""},
 	{Name: "/compact", Aliases: []string{"/compress"}, Description: "压缩上下文（总结旧对话并释放上下文窗口）", Hint: ""},
+	{Name: "/budget", Description: "查看/设置单次请求的上下文预算（tokens，off 关闭）", Hint: "[tokens|off]"},
 	{Name: "/thinking", Description: "展开/折叠模型思考过程（快捷键 Ctrl+T）", Hint: ""},
 	{Name: "/tools", Description: "切换详细/精简工具输出（快捷键 Ctrl+O）", Hint: ""},
 	{Name: "/mouse", Description: "开关鼠标滚轮捕获（关闭后可直接在 SSH 终端划词复制，Ctrl+M）", Hint: ""},

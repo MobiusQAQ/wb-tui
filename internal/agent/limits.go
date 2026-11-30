@@ -12,11 +12,21 @@ import (
 // Built-in defaults. These are the historical hardcoded values; they remain the
 // fallback when neither the config file nor the environment overrides them.
 const (
-	DefaultCmdTimeout         = 60 * time.Second
-	DefaultMaxToolOutputRunes = 8000
+	DefaultCmdTimeout = 60 * time.Second
+	// A single tool result should not eat a large slice of the request budget:
+	// with a 24k-token window, 3000 runes is already ~10% of one request. Longer
+	// output is spilled to disk and referenced by path (see capToolOutput).
+	DefaultMaxToolOutputRunes = 3000
 	DefaultMaxCmdOutputBytes  = 20000
 	DefaultMaxToolRounds      = 500
 	DefaultContextWindowMsgs  = 80
+
+	// A single request should stay well inside any model window. 24k tokens
+	// holds a long tail of conversation plus elided tool output, and keeps
+	// prefill cheap enough that long agent loops stay responsive.
+	DefaultContextBudgetTokens = 24000
+	// Compact the stored session once it grows past this.
+	DefaultAutoCompactThresholdTokens = 40000
 )
 
 // Environment variable names. Prefixed with WB_ to match wb.ChatTimeout setttings
@@ -27,6 +37,8 @@ const (
 	EnvMaxCmdOutputBytes  = "WB_MAX_CMD_OUTPUT_BYTES"
 	EnvMaxToolRounds      = "WB_MAX_TOOL_ROUNDS"
 	EnvContextWindowMsgs  = "WB_CONTEXT_WINDOW_MSGS"
+	EnvContextBudget      = "WB_CONTEXT_BUDGET_TOKENS"
+	EnvAutoCompactTokens  = "WB_AUTO_COMPACT_TOKENS"
 )
 
 // Upper bounds guard against a typo turning into a runaway process.
@@ -36,6 +48,7 @@ const (
 	maxCmdOutputBytes    = 2000000
 	maxToolRounds        = 5000
 	maxContextWindowMsgs = 4000
+	maxContextBudget     = 400000
 )
 
 // ApplyLimits overrides the runtime limits below with values from the TUI config
@@ -64,6 +77,12 @@ func ApplyLimits(cfg wb.TUIConfig) {
 		{EnvContextWindowMsgs, cfg.ContextWindowMsgs, 8, maxContextWindowMsgs, func(v int) {
 			ContextWindowMsgs = v
 		}},
+		{EnvContextBudget, cfg.ContextBudgetTokens, 2000, maxContextBudget, func(v int) {
+			ContextBudgetTokens = v
+		}},
+		{EnvAutoCompactTokens, cfg.AutoCompactThresholdTokens, 4000, maxContextBudget, func(v int) {
+			AutoCompactThresholdTokens = v
+		}},
 	}
 	for _, o := range overrides {
 		v := clampLimit(o.cfgVal, o.min, o.max)
@@ -84,6 +103,9 @@ func ResetLimits() {
 	MaxCmdOutputBytes = DefaultMaxCmdOutputBytes
 	MaxToolRounds = DefaultMaxToolRounds
 	ContextWindowMsgs = DefaultContextWindowMsgs
+	ContextBudgetTokens = DefaultContextBudgetTokens
+	AutoCompactThresholdTokens = DefaultAutoCompactThresholdTokens
+	AutoCompactEnabled = true
 }
 
 func clampLimit(v, min, max int) int {

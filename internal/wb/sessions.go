@@ -1,6 +1,7 @@
 package wb
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -10,7 +11,9 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"time"
 )
 
 var validSessionID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,80}$`)
@@ -28,6 +31,67 @@ func CliHome() string {
 
 func AuthFilePath() string {
 	return filepath.Join(CliHome(), "auth.json")
+}
+
+// ToolOutputDir holds the full text of tool results that were too large to send
+// to the model. Keeping them on disk means the model can re-read a slice instead
+// of the transcript carrying every byte forever.
+func ToolOutputDir() string {
+	return filepath.Join(CliHome(), "tool-output")
+}
+
+// SaveToolOutput writes a tool result to disk and returns its path.
+func SaveToolOutput(tool, text string) (string, error) {
+	dir := ToolOutputDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	safe := tool
+	if safe == "" {
+		safe = "tool"
+	}
+	safe = strings.Map(func(r rune) rune {
+		if r == '/' || r == '\\' || r == ':' || r == '*' || r == '?' || r == '"' || r == '<' || r == '>' || r == '|' || r == ' ' {
+			return '_'
+		}
+		return r
+	}, safe)
+	name := fmt.Sprintf("%s-%d.txt", safe, time.Now().UnixNano())
+	target := filepath.Join(dir, name)
+	if err := os.WriteFile(target, []byte(text), 0o600); err != nil {
+		return "", err
+	}
+	pruneToolOutputs(dir, 300)
+	return target, nil
+}
+
+// pruneToolOutputs keeps the spill directory from growing without bound. Oldest
+// files go first; the model only ever needs the ones referenced by live context.
+func pruneToolOutputs(dir string, keep int) {
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) <= keep {
+		return
+	}
+	type fi struct {
+		name string
+		mod  time.Time
+	}
+	files := make([]fi, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		if info, err := e.Info(); err == nil {
+			files = append(files, fi{name: e.Name(), mod: info.ModTime()})
+		}
+	}
+	if len(files) <= keep {
+		return
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].mod.Before(files[j].mod) })
+	for _, f := range files[:len(files)-keep] {
+		_ = os.Remove(filepath.Join(dir, f.name))
+	}
 }
 
 func SessionsDir() string {
@@ -273,12 +337,43 @@ func SaveSession(s *Session) error {
 	if err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(s, "", "  ")
+	// Marshal (not MarshalIndent): the file is machine-read, indentation only
+	// made every rewrite slower and larger.
+	data, err := json.Marshal(s)
 	if err != nil {
 		return err
 	}
 	data = append(data, '\n')
-	return writeFileAtomic(target, data, 0o600)
+	if sameAsLastSave(s.ID, data) {
+		return nil
+	}
+	if err := writeFileAtomic(target, data, 0o600); err != nil {
+		return err
+	}
+	rememberSave(s.ID, data)
+	return nil
+}
+
+// SaveSession runs after every tool round and the payload is often byte-identical
+// to the previous save (assistant message written, then the tool result). Skipping
+// the duplicate write removes a full disk round-trip per round.
+var (
+	lastSaveMu   sync.Mutex
+	lastSaveID   string
+	lastSaveData []byte
+)
+
+func sameAsLastSave(id string, data []byte) bool {
+	lastSaveMu.Lock()
+	defer lastSaveMu.Unlock()
+	return id == lastSaveID && bytes.Equal(data, lastSaveData)
+}
+
+func rememberSave(id string, data []byte) {
+	lastSaveMu.Lock()
+	defer lastSaveMu.Unlock()
+	lastSaveID = id
+	lastSaveData = append(lastSaveData[:0], data...)
 }
 
 func ReadAuthSession() *AuthSession {
