@@ -64,15 +64,28 @@ func CompactContext(ctx context.Context, session *wb.Session, customSystem strin
 	}
 
 	middleMsgs := session.Messages[middleStart:middleEnd]
+
+	// A previous compaction summary sits in this range once a session has been
+	// compacted before. Summarising it again is how sessions decayed into
+	// "summary of the summarisation request": the model must carry that text
+	// forward verbatim and only fold in the new material.
+	prevSummary, newMsgs := splitPrevSummary(middleMsgs)
+	if len(newMsgs) == 0 || !hasSubstantive(newMsgs) {
+		return nil, errors.New("可压缩的新内容不足，跳过本次压缩")
+	}
+	middleMsgs = newMsgs
 	tailMsgs := session.Messages[middleEnd:]
 
 	oldTokens := wb.EstimateMessagesTokens(session.Messages)
 	oldCount := len(session.Messages)
 
 	// Generate summary (calls model if online, fallback if error or mock)
-	summaryText, err := generateSummary(ctx, session.Model, middleMsgs)
+	summaryText, err := generateSummary(ctx, session.Model, prevSummary, middleMsgs)
 	if err != nil || strings.TrimSpace(summaryText) == "" {
 		summaryText = fallbackSummary(middleMsgs)
+	}
+	if prev := strings.TrimSpace(prevSummary); prev != "" {
+		summaryText = mergeSummaries(prev, summaryText)
 	}
 
 	compactedUser := wb.Message{
@@ -113,7 +126,46 @@ func CompactContext(ctx context.Context, session *wb.Session, customSystem strin
 	}, nil
 }
 
-func generateSummary(ctx context.Context, model string, msgs []wb.Message) (string, error) {
+// hasSubstantive reports whether there is anything worth summarising: a user turn
+// or a tool result. A middle that holds only the assistant's "已完整理解摘要"
+// acknowledgement is what produced summaries that described summarising.
+func hasSubstantive(msgs []wb.Message) bool {
+	for _, m := range msgs {
+		if m.Role == "tool" || (m.Role == "user" && strings.TrimSpace(wb.MessageText(m)) != "") {
+			return true
+		}
+	}
+	return false
+}
+
+// splitPrevSummary pulls the carried-forward compaction summary out of the
+// middle slice and returns it with the remaining messages.
+func splitPrevSummary(msgs []wb.Message) (string, []wb.Message) {
+	var prev string
+	kept := make([]wb.Message, 0, len(msgs))
+	for _, m := range msgs {
+		txt := wb.MessageText(m)
+		if strings.HasPrefix(txt, compactionSummaryPrefix) || strings.Contains(txt, compactionSummaryPrefix) {
+			prev = strings.TrimSpace(strings.ReplaceAll(txt, compactionSummaryPrefix, ""))
+			continue
+		}
+		kept = append(kept, m)
+	}
+	return prev, kept
+}
+
+const compactionSummaryPrefix = "[系统上下文压缩提示：以下为之前对话的结构化摘要]"
+
+// mergeSummaries keeps the older summary's content and appends the new one, so a
+// second pass never erases what the first one recorded.
+func mergeSummaries(prev, next string) string {
+	if strings.TrimSpace(next) == "" {
+		return prev
+	}
+	return "## 此前摘要（不得丢弃）\n\n" + prev + "\n\n## 本轮新增摘要\n\n" + next
+}
+
+func generateSummary(ctx context.Context, model, prevSummary string, msgs []wb.Message) (string, error) {
 	summaryPrompt := `你是一个代码和工程会话上下文提炼助手。请根据提供的历史对话内容，生成一份紧凑、精确、信息密度高的 Markdown 上下文摘要。
 摘要必须包含以下章节：
 1. 【核心目标与背景】：用户想解决的核心问题与项目背景。
@@ -128,6 +180,12 @@ func generateSummary(ctx context.Context, model string, msgs []wb.Message) (stri
 		Role:    "system",
 		Content: summaryPrompt,
 	})
+	if prev := strings.TrimSpace(prevSummary); prev != "" {
+		promptMsgs = append(promptMsgs, wb.Message{
+			Role:    "user",
+			Content: "【已有摘要，必须完整保留其中的已完成项、文件清单与结论，只允许在其基础上增补】\n\n" + prev,
+		})
+	}
 	promptMsgs = append(promptMsgs, msgs...)
 	promptMsgs = append(promptMsgs, wb.Message{
 		Role:    "user",

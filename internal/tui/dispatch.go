@@ -530,8 +530,9 @@ func (m *Model) runSlashCommand(input string) tea.Cmd {
 		return nil
 	case "/budget":
 		if arg == "" {
-			m.addNotice(fmt.Sprintf("单次请求上下文预算: %s tokens（自动压缩阈值 %s）；用法 /budget 16000、/budget off",
-				formatTokenCount(agent.ContextBudgetTokens), formatTokenCount(agent.AutoCompactThresholdTokens)), false)
+			m.addNotice(fmt.Sprintf("预算 %s/请求 · 窗口 %s · 压缩阈值 轮前 %s / 轮中 %s；用法 /budget 16000、/budget off",
+				formatTokenCount(agent.ContextBudgetTokens), formatTokenCount(agent.ModelWindowTokens),
+				formatTokenCount(agent.CompactThresholdPre()), formatTokenCount(agent.CompactThresholdMid())), false)
 			return nil
 		}
 		if strings.EqualFold(arg, "off") || arg == "0" {
@@ -550,8 +551,9 @@ func (m *Model) runSlashCommand(input string) tea.Cmd {
 			agent.AutoCompactThresholdTokens = n * 2
 		}
 		m.saveConfig()
-		m.addNotice(fmt.Sprintf("上下文预算已设为 %s tokens（自动压缩阈值 %s）",
-			formatTokenCount(agent.ContextBudgetTokens), formatTokenCount(agent.AutoCompactThresholdTokens)), false)
+		m.addNotice(fmt.Sprintf("上下文预算 %s → 压缩阈值 轮前 %s / 轮中 %s",
+			formatTokenCount(agent.ContextBudgetTokens),
+			formatTokenCount(agent.CompactThresholdPre()), formatTokenCount(agent.CompactThresholdMid())), false)
 		return nil
 	case "/compact", "/compress":
 		if m.busy {
@@ -570,6 +572,7 @@ func (m *Model) runSlashCommand(input string) tea.Cmd {
 	case "/model", "/m":
 		if arg != "" {
 			m.switchModel(arg)
+			m.syncModelWindow()
 			return nil
 		}
 		m.modal = modalModel

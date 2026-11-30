@@ -393,8 +393,9 @@ func (m *Model) renderFooter() string {
 		// being trimmed at 24k.
 		if used := m.session.Stats.LastContextTokens; used > 0 && agent.ContextBudgetTokens > 0 {
 			pct := (used * 100) / agent.ContextBudgetTokens
-			tokPart += fmt.Sprintf(" (ctx %s/%s %d%%)",
-				formatTokenCount(used), formatTokenCount(agent.ContextBudgetTokens), pct)
+			tokPart += fmt.Sprintf(" (ctx %s/%s %d%% · 压@%s)",
+				formatTokenCount(used), formatTokenCount(agent.ContextBudgetTokens), pct,
+				formatTokenCount(agent.CompactThresholdPre()))
 		}
 	}
 	left := fmt.Sprintf(" %s%s · %s · %s%s", m.session.Model, effort, m.session.Mode, string(m.runner.Approval), tokPart)

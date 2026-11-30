@@ -23,10 +23,21 @@ var (
 	// any sane window while still being "80 messages". See windowMessages.
 	ContextBudgetTokens = DefaultContextBudgetTokens
 
-	// AutoCompactThresholdTokens triggers CompactContext before a turn once the
-	// stored history exceeds it, so long sessions stay inside the budget instead
-	// of degrading into server-side truncation.
+	// AutoCompactThresholdTokens is the fallback threshold used when no model
+	// window is known. With a window it is replaced by share-of-window ratios.
 	AutoCompactThresholdTokens = DefaultAutoCompactThresholdTokens
+
+	// CompactPreSendRatio / CompactMidTurnRatio drive compaction from the model
+	// window: compact before a turn past the first, during a turn past the second.
+	CompactPreSendRatio = DefaultCompactPreSendRatio
+	CompactMidTurnRatio = DefaultCompactMidTurnRatio
+
+	// CompactTokenCap caps one summarisation call (see DefaultCompactTokenCap).
+	CompactTokenCap = DefaultCompactTokenCap
+
+	// ModelWindowTokens is the context window of the active model, pushed in by
+	// the TUI from the model profile.
+	ModelWindowTokens = DefaultModelWindowTokens
 
 	// AutoCompactEnabled turns the pre-turn compaction on. Tests disable it.
 	AutoCompactEnabled = true
@@ -458,8 +469,12 @@ func recordTurnUsage(session *wb.Session, msgs []wb.Message, res *wb.CompletionR
 // enough since the last compaction. baseline is the post-compaction token count
 // (0 when nothing has been compacted in this turn); the returned value is the new
 // baseline, so callers can enforce the cooldown across rounds.
-func maybeAutoCompact(ctx context.Context, session *wb.Session, roots []string, events chan<- Event, baseline int) (bool, int) {
-	if ctx.Err() != nil || !shouldAutoCompact(session) {
+func maybeAutoCompact(ctx context.Context, session *wb.Session, roots []string, events chan<- Event, baseline int, midTurn bool) (bool, int) {
+	over := shouldAutoCompact(session)
+	if midTurn {
+		over = shouldAutoCompactMidTurn(session)
+	}
+	if ctx.Err() != nil || !over {
 		return false, baseline
 	}
 	if !shouldRecompact(wb.EstimateMessagesTokens(session.Messages), baseline) {
@@ -482,16 +497,51 @@ func shouldRecompact(est, baseline int) bool {
 	return est >= baseline+baseline*compactRegrowthPct/100
 }
 
-// shouldAutoCompact is the pure decision behind maybeAutoCompact: is the stored
-// history big enough to be worth summarising?
+// compactThreshold turns a share-of-window ratio into an absolute token
+// threshold, bounded by CompactTokenCap and floored so we never compact a history
+// that still fits comfortably in a couple of requests.
+func compactThreshold(ratio float64) int {
+	if ModelWindowTokens <= 0 || ratio <= 0 {
+		return AutoCompactThresholdTokens
+	}
+	t := int(float64(ModelWindowTokens) * ratio)
+	if CompactTokenCap > 0 && t > CompactTokenCap {
+		t = CompactTokenCap
+	}
+	if floor := 2 * ContextBudgetTokens; floor > 0 && t < floor {
+		t = floor
+	}
+	if t < 8000 {
+		t = 8000
+	}
+	return t
+}
+
+// CompactThresholdPre / CompactThresholdMid expose the effective thresholds so the
+// TUI can show what will actually happen (config, env and window all applied).
+func CompactThresholdPre() int { return compactThreshold(CompactPreSendRatio) }
+func CompactThresholdMid() int { return compactThreshold(CompactMidTurnRatio) }
+
+// shouldAutoCompact answers "is the stored history big enough to summarise
+// before this turn".
 func shouldAutoCompact(session *wb.Session) bool {
-	if !AutoCompactEnabled || session == nil || AutoCompactThresholdTokens <= 0 {
+	return shouldCompactAt(session, compactThreshold(CompactPreSendRatio))
+}
+
+// shouldAutoCompactMidTurn is the same question during a turn, where the model is
+// allowed to accumulate more before another pass.
+func shouldAutoCompactMidTurn(session *wb.Session) bool {
+	return shouldCompactAt(session, compactThreshold(CompactMidTurnRatio))
+}
+
+func shouldCompactAt(session *wb.Session, threshold int) bool {
+	if !AutoCompactEnabled || session == nil || threshold <= 0 {
 		return false
 	}
 	if len(session.Messages) <= keepRecentMessages*2 {
 		return false
 	}
-	return wb.EstimateMessagesTokens(session.Messages) > AutoCompactThresholdTokens
+	return wb.EstimateMessagesTokens(session.Messages) > threshold
 }
 
 func (r *Runner) RunTurn(ctx context.Context, session *wb.Session, roots []string, events chan<- Event) {
@@ -511,7 +561,7 @@ func (r *Runner) RunTurn(ctx context.Context, session *wb.Session, roots []strin
 	var lastUsage *wb.UsageInfo
 	compactBaseline := 0
 	lastCompactRound := 0
-	if ok, base := maybeAutoCompact(ctx, session, roots, events, 0); ok {
+	if ok, base := maybeAutoCompact(ctx, session, roots, events, 0, false); ok {
 		compactBaseline = base
 	}
 	for round := 0; round < MaxToolRounds; round++ {
@@ -523,7 +573,7 @@ func (r *Runner) RunTurn(ctx context.Context, session *wb.Session, roots []strin
 		// rounds; re-check the stored history instead of only before the turn,
 		// but respect the cooldown so compaction itself does not dominate.
 		if round > 0 && round-lastCompactRound >= compactCooldownRounds {
-			if ok, base := maybeAutoCompact(ctx, session, roots, events, compactBaseline); ok {
+			if ok, base := maybeAutoCompact(ctx, session, roots, events, compactBaseline, true); ok {
 				compactBaseline = base
 				lastCompactRound = round
 			}

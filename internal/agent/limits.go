@@ -27,6 +27,20 @@ const (
 	DefaultContextBudgetTokens = 24000
 	// Compact the stored session once it grows past this.
 	DefaultAutoCompactThresholdTokens = 40000
+
+	// Compaction is now driven by the model window rather than a fixed 40k:
+	// before a turn, compact once the stored history passes this share of the
+	// window; during a turn, once it passes the mid-turn share. A fixed 40k was
+	// chosen against a 24k request budget, which made 1M-window models compact
+	// 10x more often than necessary.
+	DefaultCompactPreSendRatio = 0.30
+	DefaultCompactMidTurnRatio = 0.70
+	// CompactTokenCap bounds a single summarisation call: the summary prompt
+	// carries the middle of the transcript, and a multi-hundred-k token call is
+	// slow and expensive even on a 1M window.
+	DefaultCompactTokenCap = 200000
+	// Model window used when the model profile is unknown.
+	DefaultModelWindowTokens = 128000
 )
 
 // Environment variable names. Prefixed with WB_ to match wb.ChatTimeout setttings
@@ -39,6 +53,10 @@ const (
 	EnvContextWindowMsgs  = "WB_CONTEXT_WINDOW_MSGS"
 	EnvContextBudget      = "WB_CONTEXT_BUDGET_TOKENS"
 	EnvAutoCompactTokens  = "WB_AUTO_COMPACT_TOKENS"
+	EnvCompactRatioPre    = "WB_COMPACT_RATIO_PRE"
+	EnvCompactRatioMid    = "WB_COMPACT_RATIO_MID"
+	EnvCompactTokenCap    = "WB_COMPACT_TOKEN_CAP"
+	EnvModelWindowTokens  = "WB_MODEL_WINDOW_TOKENS"
 )
 
 // Upper bounds guard against a typo turning into a runaway process.
@@ -83,7 +101,31 @@ func ApplyLimits(cfg wb.TUIConfig) {
 		{EnvAutoCompactTokens, cfg.AutoCompactThresholdTokens, 4000, maxContextBudget, func(v int) {
 			AutoCompactThresholdTokens = v
 		}},
+		{EnvCompactTokenCap, cfg.CompactTokenCap, 8000, maxContextBudget, func(v int) {
+			CompactTokenCap = v
+		}},
+		{EnvModelWindowTokens, cfg.ModelWindowTokens, 8000, 4000000, func(v int) {
+			ModelWindowTokens = v
+		}},
 	}
+	// Float ratios (env wins over config, as with the int limits).
+	if cfg.CompactPreSendRatio > 0.05 && cfg.CompactPreSendRatio < 0.95 {
+		CompactPreSendRatio = cfg.CompactPreSendRatio
+	}
+	if cfg.CompactMidTurnRatio > 0.05 && cfg.CompactMidTurnRatio < 0.99 {
+		CompactMidTurnRatio = cfg.CompactMidTurnRatio
+	}
+	if raw := strings.TrimSpace(os.Getenv(EnvCompactRatioPre)); raw != "" {
+		if f, err := strconv.ParseFloat(raw, 64); err == nil && f > 0.05 && f < 0.95 {
+			CompactPreSendRatio = f
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv(EnvCompactRatioMid)); raw != "" {
+		if f, err := strconv.ParseFloat(raw, 64); err == nil && f > 0.05 && f < 0.99 {
+			CompactMidTurnRatio = f
+		}
+	}
+
 	for _, o := range overrides {
 		v := clampLimit(o.cfgVal, o.min, o.max)
 		if envV := clampLimit(envInt(o.envKey), o.min, o.max); envV > 0 {
@@ -105,6 +147,10 @@ func ResetLimits() {
 	ContextWindowMsgs = DefaultContextWindowMsgs
 	ContextBudgetTokens = DefaultContextBudgetTokens
 	AutoCompactThresholdTokens = DefaultAutoCompactThresholdTokens
+	CompactPreSendRatio = DefaultCompactPreSendRatio
+	CompactMidTurnRatio = DefaultCompactMidTurnRatio
+	CompactTokenCap = DefaultCompactTokenCap
+	ModelWindowTokens = DefaultModelWindowTokens
 	AutoCompactEnabled = true
 }
 

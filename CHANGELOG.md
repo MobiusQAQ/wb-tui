@@ -52,6 +52,26 @@ All notable changes to this project are documented here. The format follows
 - Compaction no longer produces an orphan `tool` message (and skips writing when
   it would not reduce the history).
 
+## [1.8.6] - 2026-12-01
+
+### Changed
+
+- **压缩阈值改为按模型窗口的比例**：轮前 `0.3 × 窗口`、轮中 `0.7 × 窗口`
+  （`compactPreSendRatio` / `compactMidTurnRatio`，环境变量
+  `WB_COMPACT_RATIO_PRE` / `WB_COMPACT_RATIO_MID`）。固定的 40k 是照 24k 请求预算
+  定的，对 960k/1M 窗口的模型来说压缩频率高了约 10 倍。单次压缩调用仍受
+  `compactTokenCap`（默认 200k）与 `2 × 请求预算` 的下限约束；模型窗口未知时回退到
+  `autoCompactThresholdTokens`。
+
+### Fixed
+
+- **摘要退化**：压缩会把上一份摘要当成普通消息再压一次，导致留下的摘要变成
+  “当前任务：生成结构化上下文摘要”，任务细节全丢（实测一条 191 轮、257 万 prompt
+  token 的会话只剩 4.5k 摘要且已退化）。现在上一份摘要会被原样带过来、只在其上
+  增补新内容（`splitPrevSummary` + `mergeSummaries`），且中段没有新的用户/工具内容
+  时直接跳过压缩。
+- 页脚与 `/budget` 现在显示真实生效的压缩阈值（`ctx 18.0k/24.0k 75% · 压@200k`）。
+
 ## [1.8.5] - 2026-12-01
 
 ### Fixed

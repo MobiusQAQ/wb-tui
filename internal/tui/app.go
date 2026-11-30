@@ -410,6 +410,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.session.Effort = wb.ReconcileEffort(def, m.session.Effort)
 				}
 			}
+			m.syncModelWindow()
 			m.refreshViewport()
 		}
 
@@ -520,6 +521,24 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, cmd)
 	}
 	return m, tea.Batch(cmds...)
+}
+
+// syncModelWindow feeds the active model's context window into the agent so
+// compaction thresholds scale with it (0.3 of the window before a turn, 0.7
+// during one) instead of a fixed 40k that was sized for a 24k request budget.
+func (m *Model) syncModelWindow() {
+	if m.session == nil {
+		return
+	}
+	for _, mod := range m.models {
+		if mod.ID != m.session.Model {
+			continue
+		}
+		if mod.MaxInputTokens > 0 {
+			agent.ModelWindowTokens = mod.MaxInputTokens
+			return
+		}
+	}
 }
 
 func (m *Model) resizeComponents() {

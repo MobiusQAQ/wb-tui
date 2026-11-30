@@ -27,6 +27,11 @@ type TUIConfig struct {
 	// automatic compaction. Env: WB_CONTEXT_BUDGET_TOKENS / WB_AUTO_COMPACT_TOKENS.
 	ContextBudgetTokens        int `json:"contextBudgetTokens,omitempty"`
 	AutoCompactThresholdTokens int `json:"autoCompactThresholdTokens,omitempty"`
+	// Compaction is driven by the model window; these bound a single pass.
+	CompactPreSendRatio float64 `json:"compactPreSendRatio,omitempty"`
+	CompactMidTurnRatio float64 `json:"compactMidTurnRatio,omitempty"`
+	CompactTokenCap     int     `json:"compactTokenCap,omitempty"`
+	ModelWindowTokens   int     `json:"modelWindowTokens,omitempty"`
 }
 
 func ConfigFilePath() string {

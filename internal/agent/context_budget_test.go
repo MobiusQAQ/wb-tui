@@ -148,6 +148,8 @@ func TestElideToolOutputKeepsHead(t *testing.T) {
 func TestShouldAutoCompact(t *testing.T) {
 	resetForTest(t)
 	ResetLimits()
+	// Exercise the absolute fallback; window-relative thresholds have their own test.
+	ModelWindowTokens = 0
 
 	short := &wb.Session{Messages: []wb.Message{{Role: "user", Content: "hi"}}}
 	if shouldAutoCompact(short) {
@@ -192,5 +194,53 @@ func TestShouldRecompactGuardsAgainstThrash(t *testing.T) {
 	}
 	if shouldRecompact(29900, 24000) {
 		t.Fatal("below the regrowth threshold must be refused")
+	}
+}
+
+func TestCompactThresholdScalesWithWindow(t *testing.T) {
+	resetForTest(t)
+	ResetLimits()
+
+	// 1M window: 0.3 / 0.7 both exceed the 200k per-call cap.
+	ModelWindowTokens = 1000000
+	if got := CompactThresholdPre(); got != DefaultCompactTokenCap {
+		t.Fatalf("pre threshold = %d, want cap %d", got, DefaultCompactTokenCap)
+	}
+	if got := CompactThresholdMid(); got != DefaultCompactTokenCap {
+		t.Fatalf("mid threshold = %d, want cap %d", got, DefaultCompactTokenCap)
+	}
+
+	// small window: ratios apply directly, floored at 2x the request budget
+	ModelWindowTokens = 96000
+	ContextBudgetTokens = 24000
+	// 0.3 x 96k = 28.8k, raised by the 2x-budget floor to 48k
+	if got := CompactThresholdPre(); got != 48000 {
+		t.Fatalf("96k window pre = %d, want 48000 (2x budget floor)", got)
+	}
+	if got := CompactThresholdMid(); got != 67200 {
+		t.Fatalf("96k window mid = %d, want 67200", got)
+	}
+
+	// window so small that 0.3 falls under 2x budget: the floor wins
+	ModelWindowTokens = 64000
+	if got := CompactThresholdPre(); got != 48000 {
+		t.Fatalf("floor should raise 19200 to 48000, got %d", got)
+	}
+
+	// unknown window falls back to the legacy absolute threshold
+	ModelWindowTokens = 0
+	AutoCompactThresholdTokens = 40000
+	if got := CompactThresholdPre(); got != 40000 {
+		t.Fatalf("fallback = %d, want 40000", got)
+	}
+}
+
+func TestCompactThresholdRespectsCap(t *testing.T) {
+	resetForTest(t)
+	ResetLimits()
+	ModelWindowTokens = 1000000
+	CompactTokenCap = 90000
+	if got := CompactThresholdPre(); got != 90000 {
+		t.Fatalf("cap = %d, want 90000", got)
 	}
 }
