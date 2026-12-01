@@ -223,8 +223,11 @@ func fallbackSummary(msgs []wb.Message) string {
 		if m.Role == "user" && txt != "" {
 			lines := strings.Split(txt, "\n")
 			first := strings.TrimSpace(lines[0])
-			if len(first) > 80 {
-				first = string([]rune(first)[:80]) + "..."
+			// Count runes, not bytes: a 27-character Chinese line is 81 bytes but
+			// only 27 runes, and slicing [:80] runes then panicked (crashing the
+			// whole TUI from a goroutine).
+			if r := []rune(first); len(r) > 80 {
+				first = string(r[:80]) + "..."
 			}
 			userGoals = append(userGoals, "- "+first)
 		}

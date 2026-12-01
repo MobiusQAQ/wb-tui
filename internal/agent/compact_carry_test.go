@@ -79,3 +79,50 @@ func TestCompactContextSkipsThinMiddle(t *testing.T) {
 		t.Fatalf("thin middle should be skipped, got %v", err)
 	}
 }
+
+// A short line that is long in bytes (CJK) must not panic the fallback summary.
+func TestFallbackSummaryHandlesCJKShortLine(t *testing.T) {
+	line := strings.Repeat("签", 27) // 81 bytes, 27 runes
+	if len(line) <= 80 || len([]rune(line)) >= 80 {
+		t.Fatalf("fixture must be >80 bytes but <80 runes: bytes=%d runes=%d", len(line), len([]rune(line)))
+	}
+	msgs := []wb.Message{{Role: "user", Content: line}}
+	out := fallbackSummary(msgs) // must not panic
+	if !strings.Contains(out, "签") {
+		t.Fatalf("summary should keep the user's line, got %q", out)
+	}
+
+	// Long CJK line: truncated by runes, not bytes.
+	long := []wb.Message{{Role: "user", Content: strings.Repeat("长", 200)}}
+	got := fallbackSummary(long)
+	if strings.ContainsRune(got, '\uFFFD') {
+		t.Fatal("truncation must not split a multi-byte character")
+	}
+}
+
+// A panic anywhere in the turn must surface as an error event, not kill the process.
+func TestRunTurnRecoversPanic(t *testing.T) {
+	resetForTest(t)
+	ResetLimits()
+	AutoCompactEnabled = false
+	events := make(chan Event, 64)
+	r := NewRunner(PolicyAsk)
+	// nil session: the point is that a panic in the goroutine is caught.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		// Force a panic inside the recovered section by handing a nil session to a
+		// path that dereferences it.
+		r.RunTurn(context.Background(), nil, []string{"."}, events)
+	}()
+	<-done
+	var sawError bool
+	for ev := range events {
+		if ev.Kind == EventTurnError {
+			sawError = true
+		}
+	}
+	if !sawError {
+		t.Fatal("expected a TurnError event carrying the recovered panic")
+	}
+}

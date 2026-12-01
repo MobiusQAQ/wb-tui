@@ -174,8 +174,8 @@ func gitInfo(dir string) (bool, string) {
 	if strings.HasPrefix(head, "ref: refs/heads/") {
 		return true, strings.TrimPrefix(head, "ref: refs/heads/")
 	}
-	if len(head) > 12 {
-		return true, head[:12]
+	if r := []rune(head); len(r) > 12 {
+		return true, string(r[:12])
 	}
 	return true, head
 }

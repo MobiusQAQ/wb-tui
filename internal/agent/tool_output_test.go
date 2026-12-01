@@ -22,10 +22,9 @@ func TestCapToolOutputSpillsToDisk(t *testing.T) {
 	if !strings.Contains(out, "read_file") {
 		t.Fatal("note should tell the model how to get the rest")
 	}
-	// head must be the configured cap
-	head := strings.SplitN(out, "\n[输出已截断", 2)[0]
-	if got := len([]rune(head)); got != DefaultMaxToolOutputRunes {
-		t.Fatalf("head = %d runes, want %d", got, DefaultMaxToolOutputRunes)
+	// head + tail are bounded by the cap (plus the markers)
+	if got := len([]rune(out)); got > DefaultMaxToolOutputRunes+300 {
+		t.Fatalf("capped output = %d runes, want <= %d", got, DefaultMaxToolOutputRunes+300)
 	}
 	// the spilled file must exist and hold the full text
 	path := ""
@@ -118,5 +117,76 @@ func TestWindowBudgetHandlesLargeToolArgs(t *testing.T) {
 					len([]rune(tc.Function.Arguments)))
 			}
 		}
+	}
+}
+
+func TestCapToolOutputKeepsTail(t *testing.T) {
+	resetForTest(t)
+	ResetLimits()
+	t.Setenv("WORKBUDDY_CLI_HOME", t.TempDir())
+
+	var sb strings.Builder
+	sb.WriteString("HEAD-MARKER\n")
+	sb.WriteString(strings.Repeat("填充行内容\n", 1200))
+	sb.WriteString("TAIL-MARKER exit 3\n")
+	out := capToolOutput("bash", sb.String())
+
+	if !strings.Contains(out, "HEAD-MARKER") {
+		t.Fatal("head must be kept")
+	}
+	if !strings.Contains(out, "TAIL-MARKER") {
+		t.Fatal("tail must be kept: errors and exit codes live there")
+	}
+	if !strings.Contains(out, "中间略去") {
+		t.Fatal("elision marker missing")
+	}
+	if len([]rune(out)) > DefaultMaxToolOutputRunes+200 {
+		t.Fatalf("output too large: %d runes", len([]rune(out)))
+	}
+}
+
+func TestRepeatedReadIsCachedUntilMutation(t *testing.T) {
+	resetForTest(t)
+	ResetLimits()
+	r := NewRunner(PolicyAsk)
+	r.resetTurnTracking()
+
+	r.noteCall("read_file", `{"path":"a.txt"}`, "AAA")
+	if got, ok := r.cachedRead("read_file", `{"path":"a.txt"}`); !ok || got != "AAA" {
+		t.Fatalf("identical read should be cached, got %q ok=%v", got, ok)
+	}
+
+	// A mutation invalidates the cache: the file may have changed.
+	r.noteCall("bash", `{"command":"echo x > a.txt"}`, "ok")
+	if _, ok := r.cachedRead("read_file", `{"path":"a.txt"}`); ok {
+		t.Fatal("cache must be dropped after a mutating call")
+	}
+
+	// bash results are never cached, no matter how often they repeat.
+	r.noteCall("bash", `{"command":"ls"}`, "x")
+	if _, ok := r.cachedRead("bash", `{"command":"ls"}`); ok {
+		t.Fatal("bash must never be served from cache")
+	}
+}
+
+func TestDecorateRepeatWarnsOnVerbatimRepeats(t *testing.T) {
+	resetForTest(t)
+	ResetLimits()
+	r := NewRunner(PolicyAsk)
+	r.resetTurnTracking()
+	args := `{"command":"unzip -o x.zip"}`
+
+	r.noteCall("bash", args, "first")
+	first := r.decorateRepeat("bash", args, "second")
+	if strings.Contains(first, "完全相同") {
+		t.Fatal("the first repeat should stay clean")
+	}
+	r.noteCall("bash", args, "second")
+	second := r.decorateRepeat("bash", args, "third")
+	if !strings.Contains(second, "完全相同") {
+		t.Fatal("a verbatim repeat must be called out")
+	}
+	if !strings.Contains(second, "third") {
+		t.Fatal("warning must not swallow the actual output")
 	}
 }

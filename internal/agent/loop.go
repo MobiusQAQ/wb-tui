@@ -128,6 +128,12 @@ type Runner struct {
 	snapshots    []EditSnapshot
 	Approval     ApprovalPolicy
 	CustomSystem string
+
+	// Per-turn anti-loop bookkeeping: repeated identical calls and cached results
+	// of pure read tools (invalidated as soon as anything mutates the workspace).
+	callCounts map[string]int
+	readCache  map[string]string
+	mutated    bool
 }
 
 func NewRunner(policy ApprovalPolicy) *Runner {
@@ -137,6 +143,8 @@ func NewRunner(policy ApprovalPolicy) *Runner {
 	return &Runner{
 		alwaysAllow: make(map[string]bool),
 		Approval:    policy,
+		callCounts:  make(map[string]int),
+		readCache:   make(map[string]string),
 	}
 }
 
@@ -478,6 +486,70 @@ func recordTurnUsage(session *wb.Session, msgs []wb.Message, res *wb.CompletionR
 	return u
 }
 
+// resetTurnTracking clears the per-turn repeat bookkeeping.
+func (r *Runner) resetTurnTracking() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.callCounts = make(map[string]int)
+	r.readCache = make(map[string]string)
+	r.mutated = false
+}
+
+func callSignature(name, args string) string { return name + "\x00" + args }
+
+// noteCall records the call and caches pure reads so a repeat can be answered
+// without re-executing. Anything that can mutate the workspace invalidates it.
+func (r *Runner) noteCall(name, args, output string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.callCounts == nil {
+		r.callCounts = make(map[string]int)
+	}
+	if r.readCache == nil {
+		r.readCache = make(map[string]string)
+	}
+	sig := callSignature(name, args)
+	r.callCounts[sig]++
+	if isPureRead(name) {
+		r.readCache[sig] = output
+		return
+	}
+	r.mutated = true
+	r.readCache = make(map[string]string)
+}
+
+// cachedRead returns a previous identical pure-read result, if nothing has
+// mutated the workspace since.
+func (r *Runner) cachedRead(name, args string) (string, bool) {
+	if !isPureRead(name) {
+		return "", false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.mutated {
+		return "", false
+	}
+	out, ok := r.readCache[callSignature(name, args)]
+	return out, ok
+}
+
+// decorateRepeat warns the model when it repeats a command verbatim, which is the
+// usual shape of a stuck loop (the same extraction/grep fired six times).
+func (r *Runner) decorateRepeat(name, args, output string) string {
+	r.mu.Lock()
+	n := r.callCounts[callSignature(name, args)]
+	r.mu.Unlock()
+	if n < 2 || isPureRead(name) {
+		return output
+	}
+	return fmt.Sprintf("[注意：本次 %s 调用与本轮第 %d 次完全相同，已重复 %d 次。若结果没有变化，请换方法或直接基于现有结果继续。]\n%s",
+		name, n-1, n, output)
+}
+
+func isPureRead(name string) bool {
+	return name == "read_file" || name == "list_dir"
+}
+
 // maybeAutoCompact keeps long sessions from degrading. Without it the stored
 // history grows without bound, every request re-sends it, and once the payload
 // passes the provider window the server silently truncates the middle of the
@@ -564,6 +636,13 @@ func shouldCompactAt(session *wb.Session, threshold int) bool {
 
 func (r *Runner) RunTurn(ctx context.Context, session *wb.Session, roots []string, events chan<- Event) {
 	defer close(events)
+	// A panic inside the agent goroutine used to kill the whole TUI (it is not
+	// recovered by the UI loop). Turn it into a normal error event instead.
+	defer func() {
+		if p := recover(); p != nil {
+			events <- Event{Kind: EventTurnError, Err: fmt.Errorf("内部错误（已拦截崩溃）: %v", p)}
+		}
+	}()
 
 	EnsureWorkspaceSystemPrompt(session, roots, r.CustomSystem)
 	var planNote []wb.Message
@@ -575,6 +654,8 @@ func (r *Runner) RunTurn(ctx context.Context, session *wb.Session, roots []strin
 		}}
 		tools = PlanTools()
 	}
+
+	r.resetTurnTracking()
 
 	var lastUsage *wb.UsageInfo
 	compactBaseline := 0
@@ -750,6 +831,18 @@ func (r *Runner) RunTurn(ctx context.Context, session *wb.Session, roots []strin
 					Title:      title,
 					Result:     ToolExecResult{Output: toolOutput, Preview: preview, Err: rejectErr},
 				}
+			} else if cached, ok := r.cachedRead(tc.Name, tc.Arguments); ok {
+				// Identical pure-read with nothing mutated since: reuse the result
+				// instead of paying for another round trip and another copy of the
+				// same bytes in the transcript.
+				toolOutput = cached
+				events <- Event{
+					Kind:       EventToolFinished,
+					ToolCallID: tc.ID,
+					ToolName:   tc.Name,
+					Title:      title,
+					Result:     ToolExecResult{Output: cached, Preview: "unchanged (cached)"},
+				}
 			} else {
 				execRes := ExecuteTool(ctx, roots, tc.Name, args, r.currentPolicy())
 				if errors.Is(execRes.Err, context.Canceled) || ctx.Err() != nil {
@@ -763,7 +856,9 @@ func (r *Runner) RunTurn(ctx context.Context, session *wb.Session, roots []strin
 				if execRes.Snapshot != nil {
 					r.RecordSnapshot(execRes.Snapshot)
 				}
-				toolOutput = execRes.Output
+				r.noteCall(tc.Name, tc.Arguments, execRes.Output)
+				toolOutput = r.decorateRepeat(tc.Name, tc.Arguments, execRes.Output)
+				execRes.Output = toolOutput
 				events <- Event{
 					Kind:       EventToolFinished,
 					ToolCallID: tc.ID,

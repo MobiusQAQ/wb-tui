@@ -448,13 +448,20 @@ func capToolOutput(tool, s string) string {
 	if len(runes) <= max {
 		return s
 	}
-	head := string(runes[:max])
+	// Keep both ends: error messages and exit summaries live at the tail, and a
+	// head-only cut made the model re-run the same command to see them (the most
+	// common repeat pattern in long sessions).
+	headN := max * 3 / 4
+	tailN := max - headN
+	head := string(runes[:headN])
+	tail := string(runes[len(runes)-tailN:])
 	total := len(runes)
 	path, err := wb.SaveToolOutput(tool, s)
+	body := head + fmt.Sprintf("\n...（中间略去 %d 字符）...\n", total-headN-tailN) + tail
 	if err != nil {
-		return head + fmt.Sprintf("\n[输出已截断：共 %d 字符，仅显示前 %d 字符]", total, max)
+		return body + fmt.Sprintf("\n[输出已截断：共 %d 字符，显示首 %d + 尾 %d 字符]", total, headN, tailN)
 	}
-	return head + fmt.Sprintf("\n[输出已截断：共 %d 字符；完整内容已保存到 %s（可用 read_file 分段读取）]", total, path)
+	return body + fmt.Sprintf("\n[输出已截断：共 %d 字符；完整内容已保存到 %s（可用 read_file 分段读取）]", total, path)
 }
 
 func truncateRunes(s string, max int) string {

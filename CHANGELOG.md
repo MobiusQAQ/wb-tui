@@ -52,6 +52,28 @@ All notable changes to this project are documented here. The format follows
 - Compaction no longer produces an orphan `tool` message (and skips writing when
   it would not reduce the history).
 
+## [1.8.9] - 2026-12-02
+
+### Fixed
+
+- **崩溃：`fallbackSummary` 切片越界**（`slice bounds out of range [:80] with capacity 320`）。
+  原来用 `len(first) > 80`（字节）判断、却按 `[]rune(first)[:80]` 切片，中文一行 27 个
+  字就有 81 字节，但只有 27 个 rune，于是 panic 把整个 TUI 打死（`wb_de4445c2…` 就是
+  这样崩在 `maybeAutoCompact → CompactContext → fallbackSummary`）。现在按 rune 判断
+  再切；`git HEAD` 的 12 字符截断同样改为按 rune，避免切坏多字节字符。
+- **agent goroutine 的 panic 不再杀进程**：`RunTurn` 加了 recover，任何 panic 转成一次
+  `请求出错` 事件，会话继续可用。
+
+### Changed
+
+- **截断保留头+尾**：工具输出超过 `maxToolOutputRunes` 时现在保留首 3/4 与尾 1/4，
+  并标出中间略去的字符数。错误信息与退出码都在尾部，只留头会逼模型重跑同一条命令
+  （实测 `wb_de4445c2…` 有 52/212 次结果被截断、同一条解压命令跑了 6 次）。
+- **重复调用提示**：同一轮里同一条 bash/shell 命令第二次及以后出现时，输出前面会加
+  “本次调用与本轮第 N 次完全相同，已重复 M 次，请换方法或基于现有结果继续”。
+- **只读工具结果去重**：`read_file` / `list_dir` 在同一轮内相同参数再次调用时直接复用
+  上次结果（标注 `unchanged (cached)`）；一旦有写操作或命令执行，缓存立即失效。
+
 ## [1.8.8] - 2026-12-02
 
 ### Fixed
