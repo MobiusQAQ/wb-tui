@@ -52,6 +52,20 @@ All notable changes to this project are documented here. The format follows
 - Compaction no longer produces an orphan `tool` message (and skips writing when
   it would not reduce the history).
 
+## [1.8.10] - 2026-12-02
+
+### Added
+
+- **探索提醒（只对模型生效，不显示在 TUI）**：一轮里没有任何写操作就记一次“空转”，
+  连续 `exploreWarnRounds`（默认 8）轮后在请求里临时插入一条 system 提醒，要求先落地
+  文件；到 `exploreHardRounds`（默认 16）轮时要求二选一：立刻 `write_file`/`edit`
+  落地产物，或把结论与缺失信息说明给用户并收尾。提醒只注入当次请求、不写进会话，
+  也不占预算（在 `windowMessages` 之后追加）。`/plan` 模式不触发。
+  - 配置：`exploreRemindRounds` / `WB_EXPLORE_REMIND_ROUNDS`（0 = 关闭）。
+  - 写操作判定：`write_file`/`edit` 看快照；`bash`/`shell` 只在**命令位**匹配写动词
+    （cp/mv/rm/Set-Content/unzip/git commit…）或重定向，`Get-Content`、`grep`、
+    `git status`、`cmd /c echo` 不会被误判为“有进展”。
+
 ## [1.8.9] - 2026-12-02
 
 ### Fixed

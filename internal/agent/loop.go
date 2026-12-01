@@ -43,6 +43,10 @@ var (
 	// the TUI from the model profile.
 	ModelWindowTokens = DefaultModelWindowTokens
 
+	// ExploreWarnRounds / ExploreHardRounds drive the "stop exploring" reminder.
+	ExploreWarnRounds = DefaultExploreWarnRounds
+	ExploreHardRounds = DefaultExploreHardRounds
+
 	// AutoCompactEnabled turns the pre-turn compaction on. Tests disable it.
 	AutoCompactEnabled = true
 )
@@ -55,6 +59,11 @@ const (
 	// elidedToolOutputRunes is what an old tool result is shrunk to once the
 	// budget is exceeded.
 	elidedToolOutputRunes = 600
+
+	// Exploration reminder: after this many rounds without any file mutation, nudge
+	// the model to land a deliverable instead of browsing forever. 0 disables it.
+	DefaultExploreWarnRounds = 8
+	DefaultExploreHardRounds = 16
 
 	// Compaction costs a full model call over the middle of the transcript, so it
 	// must not run on every round: require this many rounds since the last one
@@ -550,6 +559,101 @@ func isPureRead(name string) bool {
 	return name == "read_file" || name == "list_dir"
 }
 
+// bashMutatingVerbs are commands that write something. Read-only exploration
+// (grep, Get-Content, ls, git status) must not count as progress, otherwise the
+// reminder never fires in exactly the sessions that need it.
+var bashMutatingVerbs = map[string]bool{
+	"cp": true, "mv": true, "rm": true, "del": true, "erase": true,
+	"mkdir": true, "md": true, "touch": true, "tee": true, "unzip": true,
+	"tar": true, "install": true, "set-content": true, "add-content": true,
+	"out-file": true, "new-item": true, "remove-item": true,
+	"copy-item": true, "move-item": true,
+}
+
+// bashLooksMutating reports whether a shell command can change the workspace.
+// Verbs are only matched in command position, otherwise "cmd /c ..." would match
+// the "md" alias, and redirects are matched after stripping stream plumbing.
+func bashLooksMutating(command string) bool {
+	lower := strings.ToLower(command)
+
+	probe := lower
+	for _, noise := range []string{"2>&1", "1>&2", ">&2", "2>&", "->", "=>", ">="} {
+		probe = strings.ReplaceAll(probe, noise, "")
+	}
+	if strings.Contains(probe, ">") {
+		return true
+	}
+
+	segments := strings.FieldsFunc(probe, func(r rune) bool {
+		return r == ';' || r == '|' || r == '&' || r == '\n' || r == '(' || r == ')'
+	})
+	for _, seg := range segments {
+		words := strings.Fields(seg)
+		if len(words) == 0 {
+			continue
+		}
+		i := 0
+		// Skip launchers and their flags: cmd /c ..., powershell -Command ...
+		for i < len(words) && (words[i] == "cmd" || words[i] == "powershell" || words[i] == "pwsh" || words[i] == "sudo") {
+			i++
+		}
+		if i < len(words) && (words[i] == "/c" || words[i] == "-c" || words[i] == "-command") {
+			i++
+		}
+		if i >= len(words) {
+			continue
+		}
+		verb := strings.TrimSuffix(words[i], ".exe")
+		if bashMutatingVerbs[verb] {
+			return true
+		}
+		switch verb {
+		case "sed":
+			if strings.Contains(strings.Join(words, " "), "-i") {
+				return true
+			}
+		case "git":
+			if i+1 < len(words) {
+				switch words[i+1] {
+				case "apply", "commit", "checkout", "reset", "clean", "restore":
+					return true
+				}
+			}
+		case "npm", "pnpm", "yarn":
+			if i+1 < len(words) && (words[i+1] == "i" || words[i+1] == "install" || words[i+1] == "add") {
+				return true
+			}
+		case "pip", "pip3":
+			if i+1 < len(words) && words[i+1] == "install" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// advanceIdle updates the "rounds without a write" counter.
+func advanceIdle(idle int, mutated bool) int {
+	if mutated {
+		return 0
+	}
+	return idle + 1
+}
+
+// explorationNote returns the transient system reminder for this round, or "".
+func explorationNote(idleRounds int, mode string) string {
+	if mode == "plan" || ExploreWarnRounds <= 0 || idleRounds < ExploreWarnRounds {
+		return ""
+	}
+	if ExploreHardRounds > 0 && idleRounds >= ExploreHardRounds {
+		return fmt.Sprintf("已连续 %d 轮只做读取/查询、没有任何文件改动。现在必须二选一：立刻用 write_file/edit 落地产物，或把当前结论与缺失信息说明给用户并结束本回合，不要再发起新的探查。", idleRounds)
+	}
+	if idleRounds%4 != 0 {
+		return ""
+	}
+	return fmt.Sprintf("提示：已连续 %d 轮没有任何写操作。信息若已够用，请先落地文件；避免继续无目的探索。", idleRounds)
+}
+
 // maybeAutoCompact keeps long sessions from degrading. Without it the stored
 // history grows without bound, every request re-sends it, and once the payload
 // passes the provider window the server silently truncates the middle of the
@@ -660,6 +764,8 @@ func (r *Runner) RunTurn(ctx context.Context, session *wb.Session, roots []strin
 	var lastUsage *wb.UsageInfo
 	compactBaseline := 0
 	lastCompactRound := 0
+	idleRounds := 0
+	snapshotsAtRoundStart := r.SnapshotCount()
 	if ok, base := maybeAutoCompact(ctx, session, roots, events, 0, false); ok {
 		compactBaseline = base
 	}
@@ -680,6 +786,11 @@ func (r *Runner) RunTurn(ctx context.Context, session *wb.Session, roots []strin
 		events <- Event{Kind: EventRoundAdvance, Round: round + 1}
 
 		msgs := windowMessages(append(append([]wb.Message{}, planNote...), session.Messages...))
+		// Transient: injected into this request only, never persisted into the
+		// session, and applied after windowing so the budget cannot trim it away.
+		if note := explorationNote(idleRounds, session.Mode); note != "" {
+			msgs = append(msgs, wb.Message{Role: "system", Content: note})
+		}
 		streamed := false
 		res, err := wb.CompleteChat(ctx, wb.ChatOptions{
 			Messages:  msgs,
@@ -745,6 +856,7 @@ func (r *Runner) RunTurn(ctx context.Context, session *wb.Session, roots []strin
 			Reasoning: res.Reasoning,
 		})
 
+		roundMutated := false
 		for idx, tc := range res.ToolCalls {
 			if ctx.Err() != nil {
 				if err := finishCancelledTools(session, res.ToolCalls, idx); err != nil {
@@ -855,6 +967,10 @@ func (r *Runner) RunTurn(ctx context.Context, session *wb.Session, roots []strin
 				}
 				if execRes.Snapshot != nil {
 					r.RecordSnapshot(execRes.Snapshot)
+					roundMutated = true
+				}
+				if (tc.Name == "bash" || tc.Name == "shell") && bashLooksMutating(args.Command) {
+					roundMutated = true
 				}
 				r.noteCall(tc.Name, tc.Arguments, execRes.Output)
 				toolOutput = r.decorateRepeat(tc.Name, tc.Arguments, execRes.Output)
@@ -874,6 +990,14 @@ func (r *Runner) RunTurn(ctx context.Context, session *wb.Session, roots []strin
 				Content:    toolOutput,
 			})
 		}
+
+		// A write anywhere in the round (including a bash that edited something)
+		// counts as progress; snapshots catch tools that mutated without a pattern.
+		if r.SnapshotCount() > snapshotsAtRoundStart {
+			roundMutated = true
+			snapshotsAtRoundStart = r.SnapshotCount()
+		}
+		idleRounds = advanceIdle(idleRounds, roundMutated)
 
 		session.UpdatedAt = time.Now().UnixMilli()
 		if err := wb.SaveSession(session); err != nil {

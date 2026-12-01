@@ -35,7 +35,10 @@ type TUIConfig struct {
 	CompactTokenCap     int     `json:"compactTokenCap,omitempty"`
 	// Least middle content worth summarising (default 6000 tokens).
 	CompactMinMiddleTokens int `json:"compactMinMiddleTokens,omitempty"`
-	ModelWindowTokens      int `json:"modelWindowTokens,omitempty"`
+	// Rounds without any file mutation before the model is reminded to land a
+	// deliverable (0 disables; env WB_EXPLORE_REMIND_ROUNDS).
+	ExploreRemindRounds int `json:"exploreRemindRounds,omitempty"`
+	ModelWindowTokens   int `json:"modelWindowTokens,omitempty"`
 }
 
 func ConfigFilePath() string {
