@@ -33,7 +33,9 @@ type TUIConfig struct {
 	CompactPreSendRatio float64 `json:"compactPreSendRatio,omitempty"`
 	CompactMidTurnRatio float64 `json:"compactMidTurnRatio,omitempty"`
 	CompactTokenCap     int     `json:"compactTokenCap,omitempty"`
-	ModelWindowTokens   int     `json:"modelWindowTokens,omitempty"`
+	// Least middle content worth summarising (default 6000 tokens).
+	CompactMinMiddleTokens int `json:"compactMinMiddleTokens,omitempty"`
+	ModelWindowTokens      int `json:"modelWindowTokens,omitempty"`
 }
 
 func ConfigFilePath() string {

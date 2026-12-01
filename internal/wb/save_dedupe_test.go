@@ -131,3 +131,17 @@ func TestPruneToolOutputsKeepsNewest(t *testing.T) {
 		t.Fatal("oldest file should have been pruned")
 	}
 }
+
+func TestStaticModelWindowKnownAndUnknown(t *testing.T) {
+	cases := map[string]int{
+		"deepseek-v4.1-flash": 1000000,
+		"hy4flash-free":       960000,
+		"deepseek-v3-2-volc":  96000,
+		"no-such-model":       0,
+	}
+	for id, want := range cases {
+		if got := StaticModelWindow(id); got != want {
+			t.Fatalf("StaticModelWindow(%q) = %d, want %d", id, got, want)
+		}
+	}
+}

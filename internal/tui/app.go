@@ -266,6 +266,7 @@ func NewModel(opts Options) Model {
 	if len(sess.Messages) > 0 {
 		m.replaySession(sess)
 	}
+	m.syncModelWindow()
 	return m
 }
 
@@ -538,6 +539,11 @@ func (m *Model) syncModelWindow() {
 			agent.ModelWindowTokens = mod.MaxInputTokens
 			return
 		}
+	}
+	// Remote model list not loaded yet (or the model is unknown): use the static
+	// table so compaction thresholds are still scaled to the real window.
+	if w := wb.StaticModelWindow(m.session.Model); w > 0 {
+		agent.ModelWindowTokens = w
 	}
 }
 

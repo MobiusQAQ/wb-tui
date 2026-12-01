@@ -37,14 +37,14 @@ var ModelAliases = map[string]string{
 	"deepseek-v4-pro":   "deepseek-v4-pro",
 
 	// GLM
-	"glm":          "glm-5.3",
-	"glm-5.3":      "glm-5.3",
-	"glm-flash":    "glm-5.3-flash",
-	"glm-5.3-flash": "glm-5.3-flash",
+	"glm":            "glm-5.3",
+	"glm-5.3":        "glm-5.3",
+	"glm-flash":      "glm-5.3-flash",
+	"glm-5.3-flash":  "glm-5.3-flash",
 	"glm-5.3-flashx": "glm-5.3-flashx",
-	"glm-5.2":      "glm-5.2",
-	"glm-5v":       "glm-5v-turbo",
-	"glm-5v-turbo": "glm-5v-turbo",
+	"glm-5.2":        "glm-5.2",
+	"glm-5v":         "glm-5v-turbo",
+	"glm-5v-turbo":   "glm-5v-turbo",
 
 	// Kimi
 	"kimi":          "kimi-k2.5",
@@ -59,10 +59,10 @@ var ModelAliases = map[string]string{
 	"kimi-k3.1-pro": "kimi-k3.1-pro",
 
 	// MiniMax
-	"minimax":          "minimax-m2.7",
-	"minimax-m2.7":     "minimax-m2.7",
-	"minimax-m3":       "minimax-m3-pay",
-	"minimax-flash":    "minimax-m3.1-flash",
+	"minimax":            "minimax-m2.7",
+	"minimax-m2.7":       "minimax-m2.7",
+	"minimax-m3":         "minimax-m3-pay",
+	"minimax-flash":      "minimax-m3.1-flash",
 	"minimax-m3.1-flash": "minimax-m3.1-flash",
 
 	// Other
@@ -72,6 +72,54 @@ var ModelAliases = map[string]string{
 	"step-5-preview": "step-5-preview",
 	"space-bunny":    "space-bunny",
 	"wb-lite":        "wb-lite",
+}
+
+// StaticModelWindows is the fallback context window per model id, used until the
+// remote model list arrives. Without it a resumed session starts with the generic
+// 128k default, which made compaction fire at 0.3*128k = 38k on 1M-window models
+// and summarised a barely-started session ("起步阶段，尚未读取任何具体文件").
+var StaticModelWindows = map[string]int{
+	"deepseek-v4.1-flash": 1000000,
+	"deepseek-v4-flash":   1000000,
+	"deepseek-v4-pro":     1000000,
+	"deepseek-v3-2-volc":  96000,
+	"deepseek-v3-1-volc":  96000,
+	"deepseek-v3-1":       96000,
+	"deepseek-v3-1-lkeap": 96000,
+	"deepseek-r1-0528":    96000,
+	"hy4flash-free":       960000,
+	"hy4flash":            960000,
+	"hy4std":              960000,
+	"hy4-preview-ctrl":    960000,
+	"hy4-preview-exp":     960000,
+	"hy4-preview-x":       960000,
+	"glm-5.4":             1000000,
+	"glm-5.3":             1000000,
+	"glm-5.3-flash":       1000000,
+	"glm-5.2":             1000000,
+	"glm-5.0-turbo":       200000,
+	"glm-4.6v":            128000,
+	"glm-4.6":             168000,
+	"kimi-k3-1":           1000000,
+	"kimi-k3.1-pro":       1000000,
+	"kimi-k2.8-preview":   1000000,
+	"kimi-k2.5":           256000,
+	"kimi-k2-thinking":    256000,
+	"minimax-m2.5":        200000,
+	"minimax-m2.7":        200000,
+	"minimax-m3.1-flash":  1000000,
+	"step-5-preview":      1000000,
+	"mimo-v2.6-pro":       1000000,
+	"claude-3.7-sonnet":   200000,
+	"claude-4.0-sonnet":   200000,
+}
+
+// StaticModelWindow returns the fallback window for a model id (0 when unknown).
+func StaticModelWindow(id string) int {
+	if w, ok := StaticModelWindows[id]; ok {
+		return w
+	}
+	return 0
 }
 
 func StaticModels() []ModelInfo {

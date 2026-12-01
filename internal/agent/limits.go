@@ -62,6 +62,7 @@ const (
 	EnvCompactRatioPre           = "WB_COMPACT_RATIO_PRE"
 	EnvCompactRatioMid           = "WB_COMPACT_RATIO_MID"
 	EnvCompactTokenCap           = "WB_COMPACT_TOKEN_CAP"
+	EnvCompactMinMiddle          = "WB_COMPACT_MIN_MIDDLE_TOKENS"
 	EnvModelWindowTokens         = "WB_MODEL_WINDOW_TOKENS"
 )
 
@@ -113,6 +114,9 @@ func ApplyLimits(cfg wb.TUIConfig) {
 		{EnvCompactTokenCap, cfg.CompactTokenCap, 8000, maxContextBudget, func(v int) {
 			CompactTokenCap = v
 		}},
+		{EnvCompactMinMiddle, cfg.CompactMinMiddleTokens, 800, maxContextBudget, func(v int) {
+			MinCompactMiddleTokens = v
+		}},
 		{EnvModelWindowTokens, cfg.ModelWindowTokens, 8000, 4000000, func(v int) {
 			ModelWindowTokens = v
 		}},
@@ -160,6 +164,7 @@ func ResetLimits() {
 	CompactPreSendRatio = DefaultCompactPreSendRatio
 	CompactMidTurnRatio = DefaultCompactMidTurnRatio
 	CompactTokenCap = DefaultCompactTokenCap
+	MinCompactMiddleTokens = 6000
 	ModelWindowTokens = DefaultModelWindowTokens
 	AutoCompactEnabled = true
 }

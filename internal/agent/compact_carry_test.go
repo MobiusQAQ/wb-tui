@@ -1,8 +1,10 @@
 package agent
 
 import (
+	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MobiusQAQ/wb-tui/internal/wb"
 )
@@ -46,5 +48,34 @@ func TestSplitPrevSummaryWithoutSummary(t *testing.T) {
 	prev, rest := splitPrevSummary(msgs)
 	if prev != "" || len(rest) != 1 {
 		t.Fatalf("no summary expected: prev=%q rest=%d", prev, len(rest))
+	}
+}
+
+// A session that has barely started must not be summarised: the summary would say
+// "nothing has been read yet", which is what made the model restart exploration.
+func TestCompactContextSkipsThinMiddle(t *testing.T) {
+	resetForTest(t)
+	ResetLimits()
+	MinCompactMiddleTokens = 6000
+
+	sess := &wb.Session{
+		ID:        "wb_thin_middle",
+		Model:     "deepseek-v4.1-flash",
+		CreatedAt: time.Now().UnixMilli(),
+		UpdatedAt: time.Now().UnixMilli(),
+	}
+	sess.Messages = []wb.Message{
+		{Role: "system", Content: "sys"},
+		{Role: "user", Content: "看一下目录"},
+		{Role: "assistant", Content: "好", ToolCalls: []wb.ToolCall{{ID: "c1", Type: "function", Function: wb.FunctionCall{Name: "list_dir", Arguments: `{"path":"."}`}}}},
+		{Role: "tool", ToolCallID: "c1", Content: "a.txt\nb.txt"},
+		{Role: "user", Content: "再看一眼"},
+		{Role: "assistant", Content: "好"},
+		{Role: "user", Content: "继续"},
+		{Role: "assistant", Content: "好"},
+	}
+	_, err := CompactContext(context.Background(), sess, "", nil)
+	if err == nil || !strings.Contains(err.Error(), "历史内容过少") {
+		t.Fatalf("thin middle should be skipped, got %v", err)
 	}
 }

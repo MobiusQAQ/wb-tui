@@ -52,6 +52,20 @@ All notable changes to this project are documented here. The format follows
 - Compaction no longer produces an orphan `tool` message (and skips writing when
   it would not reduce the history).
 
+## [1.8.8] - 2026-12-02
+
+### Fixed
+
+- **启动时窗口未知导致过早压缩**：恢复会话（`-c`/`-r`）时远程模型列表往往还没拉到，
+  `ModelWindowTokens` 停在 128k 默认值，压缩阈值随之变成 `0.3×128k = 38.4k`。于是
+  1M 窗口的模型在“刚起步”阶段就被压缩，摘要写成“尚未读取任何具体文件”，模型随后
+  从零重新探索（实测 `wb_e9aced57…`：141 轮、445 万 prompt token、62 次工具调用，
+  全是探索，摘要却停在起步阶段）。新增 `wb.StaticModelWindows` 静态表，`NewModel`
+  与模型加载/切换三处都会同步窗口。
+- **过薄的历史不再压缩**：中段少于 `MinCompactMiddleTokens`（默认 6000，
+  `WB_COMPACT_MIN_MIDDLE_TOKENS` / `compactMinMiddleTokens`）时直接跳过，避免生成
+  “什么也没读过”的负收益摘要。
+
 ## [1.8.7] - 2026-12-01
 
 ### Changed

@@ -43,6 +43,8 @@ func TestCompactContextShortSession(t *testing.T) {
 }
 
 func TestCompactContextSuccess(t *testing.T) {
+	// 这里的消息是精简夹具；下限另有 TestCompactContextSkipsThinMiddle 覆盖。
+	MinCompactMiddleTokens = 0
 	tempHome := t.TempDir()
 	t.Setenv("HOME", tempHome)
 	t.Setenv("USERPROFILE", tempHome)
@@ -138,6 +140,7 @@ func TestCompactContextRefusesWhenOnlyToolGroupRemains(t *testing.T) {
 
 // A compacted session must never contain a tool message that lost its assistant.
 func TestCompactContextDoesNotOrphanToolMessages(t *testing.T) {
+	MinCompactMiddleTokens = 0
 	tempHome := t.TempDir()
 	t.Setenv("HOME", tempHome)
 	t.Setenv("USERPROFILE", tempHome)

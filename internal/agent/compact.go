@@ -73,6 +73,11 @@ func CompactContext(ctx context.Context, session *wb.Session, customSystem strin
 	if len(newMsgs) == 0 || !hasSubstantive(newMsgs) {
 		return nil, errors.New("可压缩的新内容不足，跳过本次压缩")
 	}
+	// Summarising a barely-started session produces "nothing has been read yet",
+	// which makes the model restart its exploration after every compaction.
+	if MinCompactMiddleTokens > 0 && wb.EstimateMessagesTokens(newMsgs) < MinCompactMiddleTokens {
+		return nil, errors.New("历史内容过少，压缩收益为负，跳过")
+	}
 	middleMsgs = newMsgs
 	tailMsgs := session.Messages[middleEnd:]
 
@@ -153,6 +158,10 @@ func splitPrevSummary(msgs []wb.Message) (string, []wb.Message) {
 	}
 	return prev, kept
 }
+
+// MinCompactMiddleTokens is the least middle content worth summarising: below it
+// the summary says "nothing read yet" and the model restarts its exploration.
+var MinCompactMiddleTokens = 6000
 
 const compactionSummaryPrefix = "[系统上下文压缩提示：以下为之前对话的结构化摘要]"
 
